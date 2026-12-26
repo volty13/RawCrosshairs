@@ -38,9 +38,8 @@ impl Filter {
     }
 }
 
-// Choose from the decoded sprite, including its outline. A hard-edged plus
-// is exactly the union of two rectangles. Test the entire mask so curved,
-// tapered, split or antialiased artwork keeps the usual Crisp default.
+// Choose from the decoded sprite, including its outline. Check the complete
+// silhouette against four rectangular arms and an optional central mark.
 fn straight_cross(pixels: &[u8], w: usize, h: usize) -> bool {
     if w < 3 || h < 3 || pixels.len() != 4 * w * h {
         return false;
@@ -79,9 +78,104 @@ fn straight_cross(pixels: &[u8], w: usize, h: usize) -> bool {
     {
         return false;
     }
+    // Trace an arm inward until it stops. A subsequent run is a center
+    // square. Mirror both intervals and verify every pixel, so a punched
+    // center and four separated bars work without admitting stray holes.
+    let profile = |start: usize, end: usize, filled: &dyn Fn(usize) -> bool| {
+        let mid = (start + end).div_ceil(2);
+        let Some(gap) = (start..mid).find(|&i| !filled(i)) else {
+            return (0..0, 0..0);
+        };
+        let dot = (gap..mid)
+            .find(|&i| filled(i))
+            .map_or(0..0, |i| i..start + end - i);
+        (gap..start + end - gap, dot)
+    };
+    let (gap_x, dot_x) = profile(x0, x1, &|x| visible(x, (y0 + y1) / 2));
+    let (gap_y, dot_y) = profile(y0, y1, &|y| visible((x0 + x1) / 2, y));
+    if gap_x.is_empty() != gap_y.is_empty() || dot_x.len() > vw || dot_y.len() > hh {
+        return false;
+    }
     (y0..y1).all(|y| {
-        (x0..x1)
-            .all(|x| visible(x, y) == ((vx..vx + vw).contains(&x) || (hy..hy + hh).contains(&y)))
+        (x0..x1).all(|x| {
+            let vertical = (vx..vx + vw).contains(&x) && !gap_y.contains(&y);
+            let horizontal = (hy..hy + hh).contains(&y) && !gap_x.contains(&x);
+            let dot = dot_x.contains(&x) && dot_y.contains(&y);
+            visible(x, y) == (vertical || horizontal || dot)
+        })
+    })
+}
+
+/// Automatic selection only. An explicit Pixel choice always remains nearest
+/// neighbor. When shrinking a sprite, switch to area coverage if nearest would
+/// erase an entire run of ink, outline, or interior transparency.
+pub fn recommended(
+    preferred: Filter,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    region: u32,
+) -> Filter {
+    let longest = width.max(height);
+    if preferred != Filter::Sharp || region >= longest || region == 0 {
+        return preferred;
+    }
+    let src = pixels.as_chunks::<4>().0;
+    let (w, h) = (width as usize, height as usize);
+    if src.len() != w * h || w == 0 || h == 0 {
+        return preferred;
+    }
+    let loses_detail = |len: u32, lines: usize, stride: usize, pitch: usize| {
+        let mut hit = vec![false; len as usize];
+        let mid = len as f64 / 2.0;
+        let step = longest as f64 / region as f64;
+        for i in 0..region {
+            let at = i as f64 - region as f64 / 2.0;
+            if let Some(p) = nearest(mid, mid + (at + 0.5) * step) {
+                hit[p] = true;
+            }
+        }
+        (0..lines).any(|line| {
+            let mut last = 0;
+            let mut kept = true; // ignore leading transparent padding
+            for (i, &sampled) in hit.iter().enumerate() {
+                let [r, g, b, a] = src[line * pitch + i * stride];
+                let band = if a == 0 {
+                    0
+                } else if r.max(g).max(b) < 128 {
+                    1
+                } else {
+                    2
+                };
+                if last != band {
+                    if !kept {
+                        return true;
+                    }
+                    last = band;
+                    kept = false;
+                }
+                kept |= sampled;
+            }
+            last != 0 && !kept
+        })
+    };
+    if loses_detail(width, h, 1, w) || loses_detail(height, w, w, 1) {
+        Filter::Crisp
+    } else {
+        preferred
+    }
+}
+
+// Use the very same tie-break in the recommendation and the final bake.
+fn nearest(mid: f64, center: f64) -> Option<usize> {
+    if !(0.0..=2.0 * mid).contains(&center) {
+        return None;
+    }
+    // Resolve exact ties toward the middle to keep matched arms symmetric.
+    Some(if center > mid {
+        center.ceil() as usize - 1
+    } else {
+        center.floor() as usize
     })
 }
 
@@ -99,14 +193,8 @@ fn axis(len: u32, longest: u32, region: u32, filter: Filter) -> Vec<Vec<(usize, 
         let hi = mid + (at + 1.0) * step;
         let center = mid + (at + 0.5) * step;
         if filter == Filter::Sharp {
-            if (0.0..=limit).contains(&center) {
-                // Resolve exact ties toward the middle to keep matched arms symmetric.
-                let p = if center > mid {
-                    center.ceil() - 1.0
-                } else {
-                    center.floor()
-                };
-                taps.push((p as usize, 1.0));
+            if let Some(p) = nearest(mid, center) {
+                taps.push((p, 1.0));
             }
         } else if step >= 1.0 {
             // Integrate the area of each source pixel under this output pixel.
@@ -384,14 +472,103 @@ mod tests {
                     .count(),
                 expected_pixels
             );
-            // A hole or a soft edge means the sprite is not a solid plus.
+            // An off-center hole or a soft edge is not a hard, regular plus.
             for alpha in [0, 127] {
                 src[4 * (64 * 31 + 31) + 3] = alpha;
                 assert_eq!(Filter::for_source(&[], &src, 64, 64), Filter::Crisp);
             }
         }
+    }
+
+    #[test]
+    fn interrupted_crosses_keep_gaps_and_optional_dot() {
         let (split, w, h) = example();
-        assert_eq!(Filter::for_source(&[], &split, w, h), Filter::Crisp);
+        assert_eq!(Filter::for_source(&[], &split, w, h), Filter::Sharp);
+        for (reach, gap) in [(7usize, 1usize), (11, 3)] {
+            let mut src = vec![0; 64 * 64 * 4];
+            for y in 0..64usize {
+                for x in 0..64usize {
+                    let dx = x.max(63 - x) - 32;
+                    let dy = y.max(63 - y) - 32;
+                    let far = dx.max(dy);
+                    let near = dx.min(dy);
+                    if near < 2 && (gap..reach).contains(&far) {
+                        let ink = if near == 0 && far > gap && far + 1 < reach {
+                            255
+                        } else {
+                            0
+                        };
+                        let idx = 4 * (64 * y + x);
+                        src[idx..idx + 4].copy_from_slice(&[ink, ink, ink, 255]);
+                    }
+                }
+            }
+            let pref = Filter::for_source(&[], &src, 64, 64);
+            assert_eq!(pref, Filter::Sharp);
+            let chosen = recommended(pref, &src, 64, 64, 92);
+            assert_eq!(chosen, Filter::Sharp);
+            let out = bake(&src, 64, 64, 92, 92, Tint::Original, chosen);
+            assert_eq!(out[4 * (46 * 92 + 46) + 3], 0);
+            assert!(out
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| matches!(p[3], 0 | 255)));
+            // A missing corner is not a regular interrupted cross.
+            src[4 * ((32 - reach) * 64 + 30) + 3] = 0;
+            assert_eq!(Filter::for_source(&[], &src, 64, 64), Filter::Crisp);
+        }
+    }
+
+    #[test]
+    fn automatic_downscale_rescues_thin_arms_without_changing_explicit_pixel() {
+        let mut src = vec![0; 64 * 64 * 4];
+        for y in 25..39 {
+            for x in 25..39 {
+                if (31..=32).contains(&x) || (31..=32).contains(&y) {
+                    let idx = 4 * (64 * y + x);
+                    src[idx..idx + 4].fill(255);
+                }
+            }
+        }
+        let pref = Filter::for_source(&[], &src, 64, 64);
+        assert_eq!(recommended(pref, &src, 64, 64, 32), Filter::Sharp);
+        let fallback = recommended(pref, &src, 64, 64, 28);
+        assert_eq!(fallback, Filter::Crisp);
+        let visible = |filter| {
+            bake(&src, 64, 64, 28, 28, Tint::Original, filter)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 0)
+                .count()
+        };
+        assert_eq!(visible(Filter::Sharp), 0);
+        assert_eq!(visible(fallback), 28);
+        assert_eq!(
+            recommended(Filter::Smooth, &src, 64, 64, 28),
+            Filter::Smooth
+        );
+    }
+
+    #[test]
+    fn downsizing_preserves_thin_internal_strokes_and_transparent_gaps() {
+        for (outer, middle) in [([0, 0, 0, 255], [255; 4]), ([255; 4], [0; 4])] {
+            for vertical in [true, false] {
+                let mut src = Vec::new();
+                for y in 0..8 {
+                    for x in 0..8 {
+                        src.extend_from_slice(if (if vertical { x } else { y }) == 2 {
+                            &middle
+                        } else {
+                            &outer
+                        });
+                    }
+                }
+                // At half size, nearest chooses 1, 3, 4 and 6.
+                assert_eq!(recommended(Filter::Sharp, &src, 8, 8, 4), Filter::Crisp);
+            }
+        }
     }
 
     #[test]

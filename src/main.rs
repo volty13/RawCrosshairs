@@ -2,18 +2,22 @@
 
 mod arcs;
 mod assets;
+mod blend;
 mod catalog;
 mod config;
 mod decode;
+mod effects;
 mod install;
 mod interface;
 mod kv;
 mod loadout;
 mod raster;
 mod recipe;
+mod review;
 mod scan;
 mod scene;
 mod steam;
+mod tools;
 mod vpk;
 mod vtf;
 
@@ -44,8 +48,8 @@ fn main() -> eframe::Result<()> {
     }
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1216., 812.])
-            .with_min_inner_size([832., 568.])
+            .with_inner_size([1280., 856.])
+            .with_min_inner_size([900., 610.])
             .with_icon(IconData {
                 rgba: icon,
                 width: 64,
@@ -101,6 +105,10 @@ fn style(ctx: &Context) {
         s.spacing.interact_size.y = 28.;
         s.spacing.slider_width = 180.;
         s.spacing.slider_rail_height = 5.;
+        s.spacing.scroll.floating_width = 4.;
+        s.spacing.scroll.floating_allocated_width = 7.;
+        s.spacing.scroll.dormant_handle_opacity = 0.6;
+        s.spacing.scroll.dormant_background_opacity = 0.1;
         s.text_styles
             .insert(TextStyle::Body, FontId::proportional(14.));
         s.text_styles
@@ -143,6 +151,10 @@ fn tabs(ui: &mut Ui, labels: &[&str], v: &mut usize) {
     });
 }
 
+type Snapshot = (
+    std::collections::BTreeMap<&'static str, Edit>,
+    std::collections::BTreeMap<&'static str, &'static str>,
+);
 struct Studio {
     loadout: Loadout,
     id: usize,
@@ -150,7 +162,14 @@ struct Studio {
     panel: bool,
     review: bool,
     preserve: bool,
-    scope: usize,
+    history: Vec<Snapshot>,
+    only_class: bool,
+    slots: [bool; 4],
+    auto: bool,
+    extra: bool,
+    effect_target: Option<&'static str>,
+    effect_choice: Option<&'static str>,
+    before_crop: Vec<u8>,
     details: bool,
     quit_pending: bool,
     base: u32,
@@ -198,6 +217,7 @@ impl Studio {
             src,
             Settings {
                 base: 64,
+                auto: true,
                 scale: 46,
                 tint: Tint::Ink(rgb),
                 filter: Filter::Crisp,
@@ -210,8 +230,15 @@ impl Studio {
             thumbs,
             panel: true,
             review: false,
-            preserve: true,
-            scope: 0,
+            preserve: false,
+            history: vec![],
+            only_class: false,
+            slots: [false; 4],
+            auto: true,
+            extra: false,
+            effect_target: None,
+            effect_choice: None,
+            before_crop: vec![],
             details: false,
             quit_pending: false,
             base: 64,
@@ -240,12 +267,28 @@ impl Studio {
         };
         Settings {
             base: self.base,
+            auto: self.auto,
             scale: self.scale,
             tint,
             filter: Filter::UI[self.filter],
         }
     }
     fn refresh(&mut self, ctx: &Context) {
+        if self.auto
+            && (self.dirty
+                || self.result.settings.scale != self.scale
+                || self.result.settings.base != self.base)
+        {
+            let src = self.src();
+            self.filter = raster::recommended(
+                src.preferred,
+                &src.pixels,
+                src.width,
+                src.height,
+                self.settings().region(),
+            )
+            .tab();
+        }
         let next = self.settings();
         if self.dirty || self.result.settings != next {
             if self.dirty
@@ -253,16 +296,15 @@ impl Studio {
                 || self.result.settings.base != next.base
                 || self.result.settings.filter != next.filter
             {
-                self.before = upload(
-                    ctx,
-                    &Baked::build(
-                        self.src(),
-                        Settings {
-                            tint: Tint::Original,
-                            ..next
-                        },
-                    ),
+                let before = Baked::build(
+                    self.src(),
+                    Settings {
+                        tint: Tint::Original,
+                        ..next
+                    },
                 );
+                self.before = upload(ctx, &before);
+                self.before_crop = before.crop;
             }
             self.result = Baked::build(self.src(), next);
             self.texture = upload(ctx, &self.result);
@@ -304,99 +346,6 @@ impl Studio {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
         ctx.request_repaint();
     }
-    fn controls(&mut self, ui: &mut Ui) {
-        ui.set_width(282.);
-        ui.spacing_mut().item_spacing.y = 6.;
-        self.pickers(ui);
-        ui.separator();
-        section(ui, "SIZE");
-        ui.horizontal(|ui| {
-            ui.label("Canvas at scale 32");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(DragValue::new(&mut self.base).range(2..=768).suffix(" px"));
-            });
-        })
-        .response
-        .on_hover_text(
-            "The longer side of your image fits this square. Transparent margins count.",
-        );
-        ui.horizontal(|ui| {
-            ui.label("TF2 scale");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(DragValue::new(&mut self.scale).range(8..=96));
-            });
-        });
-        ui.spacing_mut().slider_width = ui.available_width();
-        ui.add(Slider::new(&mut self.scale, 8..=96).show_value(false));
-        tabs(ui, &["Crisp", "Smooth", "Pixel"], &mut self.filter);
-        ui.label(label(match Filter::UI[self.filter] {
-            Filter::Crisp if self.src().preferred == Filter::Sharp => {
-                "Try Pixel for thinner, harder edges."
-            }
-            Filter::Crisp => "Anti-aliased edges at the selected size.",
-            Filter::Smooth => "Soft transitions between source pixels.",
-            Filter::Sharp => "Keeps straight edges on the pixel grid.",
-        }));
-        ui.separator();
-        section(ui, "COLOR");
-        tabs(ui, &["Original", "Tint", "Solid"], &mut self.mode);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-            for c in [
-                [255, 255, 255],
-                [0, 255, 0],
-                [0, 226, 255],
-                [255, 76, 151],
-                [255, 221, 24],
-                [255, 82, 56],
-            ] {
-                let (rect, res) = ui.allocate_exact_size(vec2(27., 28.), Sense::click());
-                let col = Color32::from_rgb(c[0], c[1], c[2]);
-                ui.painter().circle_filled(rect.center(), 10., col);
-                if self.mode != 0 && c == self.rgb || res.hovered() {
-                    ui.painter()
-                        .circle_stroke(rect.center(), 13., Stroke::new(1.5_f32, TEXT));
-                }
-                if res
-                    .on_hover_text(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
-                    .clicked()
-                {
-                    self.rgb = c;
-                    if self.mode == 0 {
-                        self.mode = 1;
-                    }
-                }
-            }
-            let response = ui.color_edit_button_srgb(&mut self.rgb);
-            if response.changed() && self.mode == 0 {
-                self.mode = 1;
-            }
-            response.on_hover_text("Custom RGB");
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            for (idx, ch) in ["R", "G", "B"].iter().enumerate() {
-                ui.label(label(*ch));
-                if ui
-                    .add_sized(
-                        [57., 26.],
-                        DragValue::new(&mut self.rgb[idx]).range(0..=255),
-                    )
-                    .changed()
-                    && self.mode == 0
-                {
-                    self.mode = 1;
-                }
-            }
-        });
-        ui.label(label(match self.mode {
-            0 => "Keep the original image colors.",
-            1 => "Recolor white and keep dark outlines.",
-            _ => "Recolor all visible pixels, including outlines.",
-        }));
-        ui.separator();
-        self.actions(ui);
-    }
     fn preview(&mut self, ctx: &Context, canvas: &Painter, r: Rect, full: bool) {
         let p = canvas.with_clip_rect(r);
         let r = self.scene.paint(&p, r);
@@ -412,6 +361,12 @@ impl Studio {
         let center = (r.center().to_vec2() * dpi).round();
         let origin = (center - Vec2::splat((side / 2) as f32)).to_pos2() / dpi;
         let dst = Rect::from_min_size(origin, Vec2::splat(side as f32 / dpi));
+        let crop = if original {
+            &self.before_crop
+        } else {
+            &self.result.crop
+        };
+        let tex = self.scene.corrected(ctx, dst, r, tex, crop);
         p.image(
             tex.id(),
             dst,
@@ -452,6 +407,144 @@ mod tests {
         };
         ctx.run(input, |ctx| studio.show(ctx))
     }
+    fn click(ctx: &Context, studio: &mut Studio, caption: &str) {
+        for _ in 0..3 {
+            render(ctx, studio, vec![]);
+        }
+        let out = render(ctx, studio, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == caption => {
+                    let center = t.pos + t.galley.size() / 2.;
+                    s.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Control outside the visible menu: {caption}"));
+        let event = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        render(ctx, studio, vec![Event::PointerMoved(pos), event(true)]);
+        render(ctx, studio, vec![event(false)]);
+    }
+
+    #[test]
+    fn preview_then_assign_a_different_slot_and_undo() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        click(&ctx, &mut editor, "Smooth");
+        assert!(!editor.auto);
+        assert!(editor.loadout.pending.is_empty());
+        click(&ctx, &mut editor, "Melee");
+        assert!(editor.loadout.pending.is_empty());
+        click(&ctx, &mut editor, "Apply to all melee   ·   17");
+        assert_eq!(
+            editor.loadout.pending_keys(),
+            editor.loadout.targets(false, [false, false, true, false])
+        );
+        assert!(!editor.loadout.pending.contains_key(editor.loadout.active()));
+        click(&ctx, &mut editor, "Auto");
+        click(&ctx, &mut editor, "Only Scout");
+        click(&ctx, &mut editor, "All slots");
+        click(&ctx, &mut editor, "Apply to 12 Scout weapons");
+        assert!(
+            editor.loadout.pending[editor.loadout.active()]
+                .settings
+                .auto
+        );
+        click(&ctx, &mut editor, "Undo");
+        assert_eq!(
+            editor.loadout.pending_keys(),
+            editor.loadout.targets(false, [false, false, true, false])
+        );
+        click(&ctx, &mut editor, "Undo");
+        assert!(editor.loadout.pending_keys().is_empty());
+        click(&ctx, &mut editor, "Soldier");
+        assert_eq!(WEAPONS[editor.loadout.current].class, 1);
+        click(&ctx, &mut editor, "Air Strike");
+        assert_eq!(
+            editor.loadout.active(),
+            "tf_weapon_rocketlauncher_airstrike.txt"
+        );
+        click(&ctx, &mut editor, "Clear");
+        click(&ctx, &mut editor, "Apply to Air Strike");
+        editor.choose_weapon(0);
+        click(&ctx, &mut editor, "Soldier");
+        click(&ctx, &mut editor, "Air Strike");
+        assert!(editor.auto);
+    }
+
+    #[test]
+    fn only_current_class_intersects_slot_choices_and_refreshes_when_class_changes() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        click(&ctx, &mut editor, "Only Scout");
+        click(&ctx, &mut editor, "Primaries");
+        assert!(editor.loadout.pending_keys().is_empty());
+        click(&ctx, &mut editor, "Apply to Scout primaries   ·   4");
+        assert_eq!(editor.loadout.pending.len(), 4);
+        for w in WEAPONS {
+            assert_eq!(
+                editor.loadout.pending.contains_key(w.script),
+                w.class == 0 && w.slot == "Primary"
+            );
+        }
+        click(&ctx, &mut editor, "Undo");
+        click(&ctx, &mut editor, "Secondaries");
+        click(&ctx, &mut editor, "Apply to 8 Scout weapons");
+        assert_eq!(editor.loadout.pending.len(), 8);
+        click(&ctx, &mut editor, "Undo");
+        click(&ctx, &mut editor, "Secondaries");
+        click(&ctx, &mut editor, "Soldier");
+        click(&ctx, &mut editor, "Apply to Soldier primaries   ·   4");
+        for w in WEAPONS {
+            assert_eq!(
+                editor.loadout.pending.contains_key(w.script),
+                w.class == 1 && w.slot == "Primary"
+            );
+        }
+        click(&ctx, &mut editor, "Undo");
+        click(&ctx, &mut editor, "Only Soldier");
+        click(&ctx, &mut editor, "Apply to all primaries   ·   24");
+        assert_eq!(editor.loadout.pending.len(), 24);
+        assert!(editor.loadout.pending.keys().all(|&key| WEAPONS
+            .iter()
+            .any(|w| w.slot == "Primary" && w.script == key)));
+    }
+
+    #[test]
+    fn use_single_effect_picker_and_undo_without_touching_crosshairs() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        for &key in effects::WEAPONS {
+            editor.loadout.scan.scripts.insert(
+                key.into(),
+                "WeaponData { ExplosionEffect ExplosionCore_wall }".into(),
+            );
+        }
+        click(&ctx, &mut editor, "Additional settings");
+        assert!(editor.extra);
+        click(&ctx, &mut editor, "TF2 default");
+        click(&ctx, &mut editor, "Muzzle flash");
+        click(&ctx, &mut editor, "Queue effect");
+        assert!(!editor.extra);
+        assert_eq!(editor.loadout.effects.len(), 6);
+        assert!(editor.loadout.pending.is_empty());
+        click(&ctx, &mut editor, "Review & install   ·   6");
+        assert!(editor.review);
+        click(&ctx, &mut editor, "Close   Esc");
+        click(&ctx, &mut editor, "Undo");
+        assert!(editor.loadout.pending_keys().is_empty());
+    }
+
     #[test]
     fn fullscreen_keys_wheel_and_color_preview() {
         let ctx = Context::default();
@@ -478,7 +571,9 @@ mod tests {
             ],
         );
         assert_eq!(editor.scale, 47);
-        assert!(out.shapes.iter().any(|sh|matches!(&sh.shape,Shape::Mesh(mesh) if mesh.texture_id==editor.before.id() && mesh.calc_bounds().size()==vec2(94.,94.))));
+        let actual = editor.scene.displayed_id(&editor.before);
+        assert!(out.shapes.iter().any(|sh|matches!(&sh.shape,Shape::Mesh(mesh) if mesh.texture_id==actual && mesh.calc_bounds().size()==vec2(94.,94.))));
+        assert!(editor.loadout.pending.is_empty());
         render(&ctx, &mut editor, vec![press(Key::Escape)]);
         assert!(!editor.full);
     }
@@ -533,7 +628,11 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    Shape::Mesh(m) if m.texture_id == editor.texture.id() => Some(m.calc_bounds()),
+                    Shape::Mesh(m)
+                        if m.texture_id == editor.scene.displayed_id(&editor.texture) =>
+                    {
+                        Some(m.calc_bounds())
+                    }
                     _ => None,
                 })
                 .unwrap();

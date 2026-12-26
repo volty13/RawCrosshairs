@@ -14,7 +14,10 @@ pub struct Arcs {
 }
 
 pub fn fit(src: &[u8], side: u32) -> Option<Arcs> {
-    if !(32..=256).contains(&side) || !side.is_multiple_of(2) {
+    if !(32..=256).contains(&side)
+        || !side.is_multiple_of(2)
+        || src.len() != (4 * side * side) as usize
+    {
         return None;
     }
     let mid = side as usize / 2;
@@ -38,9 +41,12 @@ pub fn fit(src: &[u8], side: u32) -> Option<Arcs> {
         let mut moment = 0.;
         for x in left - 2..mid {
             let p = q(x, y);
-            if pixel(mid - 1 - x, mid + y) != p
-                || pixel(mid + x, mid - 1 - y) != p
-                || pixel(mid - 1 - x, mid - 1 - y) != p
+            // Some encoders bleed RGB into fully transparent pixels. Those
+            // values do not change the shape or its visible symmetry.
+            let matches = |other: &[u8]| other[3] == p[3] && (p[3] == 0 || other[..3] == p[..3]);
+            if !matches(pixel(mid - 1 - x, mid + y))
+                || !matches(pixel(mid + x, mid - 1 - y))
+                || !matches(pixel(mid - 1 - x, mid - 1 - y))
             {
                 return None;
             }
@@ -199,6 +205,8 @@ mod tests {
             assert_eq!(pixels[(n / 2) * n + n / 2], [0, 171, 0, 173]);
             assert!(pixels.iter().any(|p| p[1] == 255 && p[3] == 255));
         }
+        src[..3].copy_from_slice(&[42, 168, 201]);
+        assert!(fit(&src, 64).is_some());
         src[3] = 255;
         assert!(fit(&src, 64).is_none());
     }

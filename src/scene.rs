@@ -2,8 +2,11 @@
 
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-const SHOTS: &[(&str, &[u8])] = &[
+// A single static table prevents separate codegen units from embedding
+// another complete copy of the bundled JPEG files.
+static SHOTS: &[(&str, &[u8])] = &[
     ("Sunshine", include_bytes!("../scenes/sunshine.jpg")),
     ("Snakewater", include_bytes!("../scenes/snakewater.jpg")),
     ("Scout · Near", include_bytes!("../scenes/scout_near.jpg")),
@@ -47,6 +50,14 @@ enum Background {
 }
 
 impl Background {
+    fn matte(self) -> Color32 {
+        match self {
+            Self::Dark => Color32::from_rgb(39, 45, 54),
+            Self::Light => Color32::from_rgb(226, 230, 233),
+            _ => Color32::from_gray(10),
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Shot(i) => SHOTS[i].0,
@@ -57,9 +68,36 @@ impl Background {
     }
 }
 
+struct SceneTexture {
+    handle: TextureHandle,
+    image: Arc<ColorImage>,
+}
+
+impl SceneTexture {
+    fn new(ctx: &Context, image: ColorImage) -> Self {
+        let image = Arc::new(image);
+        let handle = ctx.load_texture("reticle_scene", image.clone(), TextureOptions::LINEAR);
+        Self { handle, image }
+    }
+}
+
+#[derive(PartialEq)]
+struct CorrectionKey {
+    source: egui::TextureId,
+    scene: Background,
+    image: Option<egui::TextureId>,
+    dst: Rect,
+    image_rect: Rect,
+    dpi: f32,
+    lens: bool,
+}
+
 pub struct Scene {
     current: Background,
-    texture: Option<TextureHandle>,
+    texture: Option<SceneTexture>,
+    // Keep just the last rendered patch. None inside the tuple means the
+    // original had no partial alpha and needs no additional GPU allocation.
+    correction: Option<(CorrectionKey, Option<TextureHandle>)>,
     custom: Option<PathBuf>,
     lens: bool,
 }
@@ -69,6 +107,7 @@ impl Scene {
         Self {
             current: Background::Shot(0),
             texture: None,
+            correction: None,
             custom: None,
             lens: true,
         }
@@ -158,12 +197,7 @@ impl Scene {
         if !r.is_positive() {
             return r;
         }
-        let matte = match self.current {
-            Background::Dark => Color32::from_rgb(39, 45, 54),
-            Background::Light => Color32::from_rgb(226, 230, 233),
-            _ => Color32::from_gray(10),
-        };
-        p.rect_filled(r, 0.0, matte);
+        p.rect_filled(r, 0.0, self.current.matte());
         if let Background::Shot(i) = self.current {
             if self.texture.is_none() {
                 match image::load_from_memory(SHOTS[i].1) {
@@ -175,9 +209,9 @@ impl Scene {
         let Some(texture) = &self.texture else {
             return r;
         };
-        let dst = fit(r, texture.size_vec2());
+        let dst = fit(r, texture.handle.size_vec2());
         p.image(
-            texture.id(),
+            texture.handle.id(),
             dst,
             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
             Color32::WHITE,
@@ -187,6 +221,112 @@ impl Scene {
         }
         dst
     }
+
+    #[cfg(test)]
+    pub fn displayed_id(&self, source: &TextureHandle) -> egui::TextureId {
+        let (key, corrected) = self.correction.as_ref().expect("preview rendered");
+        assert_eq!(key.source, source.id());
+        corrected.as_ref().unwrap_or(source).id()
+    }
+
+    #[cfg(test)]
+    pub fn set_rgb(&mut self, ctx: &Context, rgb: &[u8], w: usize, h: usize) {
+        self.current = Background::Custom;
+        self.texture = Some(SceneTexture::new(ctx, ColorImage::from_rgb([w, h], rgb)));
+    }
+
+    /// egui blends translucent meshes in display space. Bake only partial
+    /// crosshair pixels against the current scene in linear light instead.
+    /// Sources are immutable and receive a new texture ID on each edit.
+    pub fn corrected(
+        &mut self,
+        ctx: &Context,
+        dst: Rect,
+        image_rect: Rect,
+        tex: &TextureHandle,
+        crop: &[u8],
+    ) -> TextureHandle {
+        let [n, h] = tex.size();
+        if n == 0
+            || n != h
+            || crop.len() != 4 * n * n
+            || !dst.is_positive()
+            || !image_rect.is_positive()
+            || (self.texture.is_none()
+                && !matches!(self.current, Background::Dark | Background::Light))
+        {
+            return tex.clone();
+        }
+        let dpi = ctx.pixels_per_point();
+        let key = CorrectionKey {
+            source: tex.id(),
+            scene: self.current,
+            image: self.texture.as_ref().map(|t| t.handle.id()),
+            dst,
+            image_rect,
+            dpi,
+            lens: self.lens,
+        };
+        if let Some((prev, result)) = &self.correction {
+            if prev == &key {
+                return result.as_ref().unwrap_or(tex).clone();
+            }
+        }
+        let pixels = crop.as_chunks::<4>().0;
+        let corrected = pixels.iter().any(|p| matches!(p[3], 1..=254)).then(|| {
+            let matte = self.current.matte().to_array();
+            let image = self.texture.as_ref().map(|t| &*t.image);
+            let mut out = ColorImage::new([n, n], Color32::TRANSPARENT);
+            // Use one scene sample per crosshair texel even when zoomed.
+            // Nearest filtering keeps the magnified pixel boundaries intact.
+            let origin = (dst.min.to_vec2() * dpi).round();
+            let step = (dst.size() * dpi).round() / n as f32;
+            for (i, &fg) in pixels.iter().enumerate() {
+                let [r, g, b] = match fg[3] {
+                    0 => continue,
+                    255 => [fg[0], fg[1], fg[2]],
+                    _ => {
+                        let xy = egui::vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5);
+                        let pos = ((origin + xy * step) / dpi).to_pos2();
+                        let bg = sample(image, image_rect, pos, matte);
+                        crate::blend::composite(fg, bg)
+                    }
+                };
+                out.pixels[i] = Color32::from_rgb(r, g, b);
+            }
+            ctx.load_texture("reticle_preview", out, TextureOptions::NEAREST)
+        });
+        let result = corrected.as_ref().unwrap_or(tex).clone();
+        self.correction = Some((key, corrected));
+        result
+    }
+}
+
+fn sample(image: Option<&ColorImage>, bounds: Rect, pos: egui::Pos2, matte: [u8; 4]) -> [u8; 3] {
+    let Some(image) = image.filter(|_| bounds.contains(pos)) else {
+        return [matte[0], matte[1], matte[2]];
+    };
+    let [w, h] = image.size;
+    let uv = (pos - bounds.min) / bounds.size();
+    let x = (uv.x * w as f32 - 0.5).clamp(0., (w - 1) as f32);
+    let y = (uv.y * h as f32 - 0.5).clamp(0., (h - 1) as f32);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let pixel = |x, y| image[(x, y)].to_array();
+    let p = if x.fract() == 0. && y.fract() == 0. {
+        pixel(x0, y0)
+    } else {
+        crate::blend::bilinear(
+            [pixel(x0, y0), pixel(x1, y0), pixel(x0, y1), pixel(x1, y1)],
+            x.fract(),
+            y.fract(),
+        )
+    };
+    // Custom images may themselves be transparent. egui stores their RGB
+    // premultiplied and composites them onto the matte in display space.
+    std::array::from_fn(|i| {
+        p[i].saturating_add(((u16::from(matte[i]) * (255 - u16::from(p[3])) + 127) / 255) as u8)
+    })
 }
 
 // TF2 hides the entire scope HUD with cl_drawhud 0. Keep the actual zoomed
@@ -244,7 +384,7 @@ fn open_custom(path: &Path) -> image::ImageResult<image::DynamicImage> {
     reader.decode()
 }
 
-fn upload(ctx: &Context, mut image: image::DynamicImage) -> TextureHandle {
+fn upload(ctx: &Context, mut image: image::DynamicImage) -> SceneTexture {
     let limit = ctx.input(|i| i.max_texture_side) as u32;
     if image.width().max(image.height()) > limit {
         image = image.resize(limit, limit, image::imageops::FilterType::Triangle);
@@ -254,13 +394,54 @@ fn upload(ctx: &Context, mut image: image::DynamicImage) -> TextureHandle {
         image::DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(dims, rgb.as_raw()),
         other => ColorImage::from_rgba_unmultiplied(dims, other.into_rgba8().as_raw()),
     };
-    ctx.load_texture("reticle_scene", pixels, TextureOptions::LINEAR)
+    SceneTexture::new(ctx, pixels)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{pos2, vec2};
+
+    #[test]
+    fn sample_uses_texel_centers_and_letterbox() {
+        let img = ColorImage::from_rgb([2, 1], &[0, 0, 0, 255, 255, 255]);
+        let r = Rect::from_min_size(pos2(5., 8.), vec2(2., 1.));
+        let at = |x| sample(Some(&img), r, pos2(x, 8.5), [10, 10, 10, 255]);
+        assert_eq!(at(4.5), [10; 3]);
+        assert_eq!(at(5.5), [0; 3]);
+        assert_eq!(at(6.), [188; 3]);
+        assert_eq!(at(6.5), [255; 3]);
+    }
+
+    #[test]
+    fn correction_caches_only_matching_source_and_scene() {
+        let mut scene = Scene::new();
+        let ctx = Context::default();
+        let r = Rect::from_min_size(pos2(0., 0.), vec2(2., 2.));
+        let pixels = [255, 0, 0, 128].repeat(4);
+        let source = ctx.load_texture(
+            "src",
+            ColorImage::from_rgba_unmultiplied([2, 2], &pixels),
+            TextureOptions::NEAREST,
+        );
+        let corrected = |s: &mut Scene| s.corrected(&ctx, r, r, &source, &pixels).id();
+        assert_eq!(corrected(&mut scene), source.id());
+        scene.set_rgb(&ctx, &[0; 12], 2, 2);
+        let id = corrected(&mut scene);
+        assert_ne!(id, source.id());
+        assert_eq!(corrected(&mut scene), id);
+        scene.set_rgb(&ctx, &[255; 12], 2, 2);
+        assert_ne!(corrected(&mut scene), id);
+        let opaque = ctx.load_texture(
+            "white",
+            ColorImage::new([2, 2], Color32::WHITE),
+            TextureOptions::NEAREST,
+        );
+        assert_eq!(
+            scene.corrected(&ctx, r, r, &opaque, &[255; 16]).id(),
+            opaque.id()
+        );
+    }
 
     #[test]
     fn letterbox_and_pillarbox_preserve_center() {

@@ -20,14 +20,20 @@ pub fn encode(src: &Source, settings: Settings) -> Result<Vec<u8>, String> {
         Tint::Ink(c) => (1, c),
         Tint::Solid(c) => (2, c),
     };
-    let mut out = b"RTC1".to_vec();
+    // RTC1 has a fixed filter. RTC2 remembers Auto, with the original
+    // point-sampling preference that a PNG cannot carry on its own.
+    let mut out = if settings.auto { b"RTC2" } else { b"RTC1" }.to_vec();
     out.extend((settings.base as u16).to_le_bytes());
     out.extend([
         settings.scale as u8,
-        match settings.filter {
+        (match settings.filter {
             Filter::Sharp => 0,
             Filter::Smooth => 1,
             Filter::Crisp => 2,
+        }) | if settings.auto && src.preferred == Filter::Sharp {
+            4
+        } else {
+            0
         },
         mode,
     ]);
@@ -43,7 +49,8 @@ pub fn encode(src: &Source, settings: Settings) -> Result<Vec<u8>, String> {
 // The game material is authoritative. If the user replaced it or the
 // original is missing, let the editor open the existing baked VTF directly.
 pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
-    if data.len() < 14 || data.len() > LIMIT || !data.starts_with(b"RTC1") {
+    let auto = data.starts_with(b"RTC2");
+    if data.len() < 14 || data.len() > LIMIT || !(auto || data.starts_with(b"RTC1")) {
         return None;
     }
     let base = u16::from_le_bytes([data[4], data[5]]) as u32;
@@ -51,7 +58,7 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     if !(2..=768).contains(&base) || !(8..=96).contains(&scale) {
         return None;
     }
-    let filter = match data[7] {
+    let filter = match if auto { data[7] & !4 } else { data[7] } {
         0 => Filter::Sharp,
         1 => Filter::Smooth,
         2 => Filter::Crisp,
@@ -66,6 +73,7 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     };
     let settings = Settings {
         base,
+        auto,
         scale,
         filter,
         tint,
@@ -81,7 +89,10 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     {
         return None;
     }
-    let src = Source::from_bytes(&data[end..], title.to_owned()).ok()?;
+    let mut src = Source::from_bytes(&data[end..], title.to_owned()).ok()?;
+    if auto && data[7] & 4 != 0 {
+        src.preferred = Filter::Sharp;
+    }
     (Baked::build(&src, settings).crop == actual.pixels).then_some((src, settings))
 }
 
@@ -100,6 +111,7 @@ mod tests {
         for filter in Filter::UI {
             let settings = Settings {
                 base: 64,
+                auto: false,
                 scale: 46,
                 tint: Tint::Original,
                 filter,
@@ -116,9 +128,11 @@ mod tests {
 
     #[test]
     fn non_destructive_round_trip_and_external_edits() {
-        let src = Source::example();
+        let mut src = Source::example();
+        src.preferred = Filter::Sharp;
         let settings = Settings {
             base: 64,
+            auto: true,
             scale: 46,
             tint: Tint::Ink([0, 255, 0]),
             filter: Filter::Sharp,
@@ -134,6 +148,7 @@ mod tests {
         };
         let (original, recovered) = recover(&bytes, &actual).unwrap();
         assert_eq!(original.pixels, src.pixels);
+        assert_eq!(original.preferred, Filter::Sharp);
         assert_eq!(original.title, src.title);
         assert_eq!(recovered, settings);
         assert!(recover(&bytes[..13], &actual).is_none());

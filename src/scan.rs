@@ -342,6 +342,7 @@ fn recover_originals(tf: &Path, out: &mut Scan) {
             .iter()
             .position(|u| {
                 u.title == src.title
+                    && u.preferred == src.preferred
                     && u.width == src.width
                     && u.height == src.height
                     && u.pixels == src.pixels

@@ -93,6 +93,9 @@ pub struct Settings {
     pub scale: u32,
     pub tint: Tint,
     pub filter: Filter,
+    /// Keep the resolved filter for exact export, and remember whether a
+    /// later size change should automatically select a new one.
+    pub auto: bool,
 }
 impl Settings {
     pub fn region(&self) -> u32 {
@@ -247,6 +250,7 @@ mod tests {
         assert_eq!(src.pixels, source.pixels);
         let settings = Settings {
             base: 64,
+            auto: false,
             scale: 46,
             tint: Tint::Ink([0, 255, 0]),
             filter: Filter::Sharp,
