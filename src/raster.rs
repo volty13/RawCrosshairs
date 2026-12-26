@@ -3,7 +3,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tint {
     Original,
-    /// Scale the chosen color by the artwork's luminance, retaining outlines.
+    /// Scale by the original pixel value, retaining shading and dark outlines.
     Ink([u8; 3]),
     /// Use the image as an alpha mask, recoloring outlines as well.
     Solid([u8; 3]),
@@ -245,6 +245,52 @@ pub fn bake(
     tint: Tint,
     filter: Filter,
 ) -> Vec<u8> {
+    let mut dst = sample(src, width, height, region, size, None, filter);
+    paint(&mut dst, size, region, tint, filter);
+    dst
+}
+
+/// Repaint an already sampled texture. Neither the fitted curves nor the
+/// opacity mask depend on the color. Always start with original RGB values.
+pub fn paint(dst: &mut [u8], size: u32, region: u32, tint: Tint, filter: Filter) {
+    let (color, fill) = match tint {
+        Tint::Original => return,
+        Tint::Ink(rgb) => (rgb, false),
+        Tint::Solid(rgb) => (rgb, true),
+    };
+    let stride = size as usize;
+    let base = ((size - region) / 2) as usize;
+    for y in base..base + region as usize {
+        let start = 4 * (y * stride + base);
+        for [r, g, b, a] in dst[start..start + 4 * region as usize]
+            .as_chunks_mut::<4>()
+            .0
+        {
+            if *a == 0 {
+                continue;
+            }
+            let value = if fill { 255 } else { (*r).max(*g).max(*b) };
+            [*r, *g, *b] =
+                color.map(|channel| ((u16::from(channel) * u16::from(value) + 127) / 255) as u8);
+        }
+    }
+    // Transparent neighbors only carry RGB to protect smooth sampling.
+    if filter == Filter::Smooth {
+        extend_edges(dst, stride, base, region as usize);
+    }
+}
+
+// Only the compatibility check on pre-0.3.1 files supplies legacy_ink.
+// The old editor rounded after applying tint instead of before.
+pub(super) fn sample(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    region: u32,
+    size: u32,
+    legacy_ink: Option<[u8; 3]>,
+    filter: Filter,
+) -> Vec<u8> {
     assert!(width > 0 && height > 0 && region > 0 && region <= size);
     assert_eq!(src.len(), width as usize * height as usize * 4);
     let longest = width.max(height);
@@ -302,14 +348,13 @@ pub fn bake(
                     rgb[c] = (rgb[c] / alpha).clamp(lo[c], hi[c]) * alpha;
                 }
             }
-            let color = match tint {
-                Tint::Original => rgb.map(|v| (v / alpha).round() as u8),
-                Tint::Ink(ink) => {
+            let color = match legacy_ink {
+                None => rgb.map(|v| (v / alpha).round() as u8),
+                Some(ink) => {
                     let lum =
                         (54.0 * rgb[0] + 183.0 * rgb[1] + 19.0 * rgb[2]) / (256.0 * 255.0 * alpha);
                     ink.map(|v| (lum * v as f64).round() as u8)
                 }
-                Tint::Solid(ink) => ink,
             };
             let index = 4 * ((base + y) * stride + base + x);
             dst[index..index + 3].copy_from_slice(&color);
@@ -320,7 +365,7 @@ pub fn bake(
         }
     }
     if let Some(arcs) = arcs {
-        arcs.render(&mut dst, size, region, tint);
+        arcs.render(&mut dst, size, region, legacy_ink);
     }
     if filter == Filter::Smooth {
         extend_edges(&mut dst, stride, base, region as usize);

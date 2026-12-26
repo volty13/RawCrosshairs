@@ -17,7 +17,8 @@ pub fn encode(src: &Source, settings: Settings) -> Result<Vec<u8>, String> {
         .collect();
     let (mode, rgb) = match settings.tint {
         Tint::Original => (0, [0; 3]),
-        Tint::Ink(c) => (1, c),
+        // Mode 1 used weighted luminance before the mask was quantized.
+        Tint::Ink(c) => (3, c),
         Tint::Solid(c) => (2, c),
     };
     // RTC1 has a fixed filter. RTC2 remembers Auto, with the original
@@ -67,7 +68,7 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     let rgb = [data[9], data[10], data[11]];
     let tint = match data[8] {
         0 => Tint::Original,
-        1 => Tint::Ink(rgb),
+        1 | 3 => Tint::Ink(rgb),
         2 => Tint::Solid(rgb),
         _ => return None,
     };
@@ -93,12 +94,63 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     if auto && data[7] & 4 != 0 {
         src.preferred = Filter::Sharp;
     }
-    (Baked::build(&src, settings).crop == actual.pixels).then_some((src, settings))
+    let matches = if data[8] == 1 {
+        let n = settings.region();
+        // Verify old artwork with its original renderer. The editor then
+        // retains the source so subsequent tints start from clean pixels.
+        crate::raster::sample(
+            &src.pixels,
+            src.width,
+            src.height,
+            n,
+            n,
+            Some(rgb),
+            settings.filter,
+        ) == actual.pixels
+    } else {
+        Baked::build(&src, settings).crop == actual.pixels
+    };
+    matches.then_some((src, settings))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_tint_retains_original_without_recoloring_the_installed_image() {
+        let mut src = Source::example();
+        src.pixels[4 * (31 * 64 + 31)..4 * (31 * 64 + 31) + 3].copy_from_slice(&[0, 0, 255]);
+        let settings = Settings {
+            base: 64,
+            scale: 46,
+            tint: Tint::Ink([0, 255, 0]),
+            filter: Filter::Crisp,
+            auto: true,
+        };
+        let mut old = encode(&src, settings).unwrap();
+        old[8] = 1;
+        let n = settings.region();
+        let mut texture = Source {
+            pixels: crate::raster::sample(
+                &src.pixels,
+                64,
+                64,
+                n,
+                n,
+                Some([0, 255, 0]),
+                settings.filter,
+            ),
+            width: n,
+            height: n,
+            ..src.clone()
+        };
+        assert_ne!(texture.pixels, Baked::build(&src, settings).crop);
+        let (original, restored) = recover(&old, &texture).unwrap();
+        assert_eq!(original.pixels, src.pixels);
+        assert_eq!(restored, settings);
+        texture.pixels[3] = 255;
+        assert!(recover(&old, &texture).is_none());
+    }
     #[test]
     fn older_crisp_recipe_reopens_on_new_pixel_default() {
         let mut src = Source::example();

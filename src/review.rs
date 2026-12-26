@@ -133,7 +133,7 @@ impl Studio {
                                             let color = match e.settings.tint {
                                                 Tint::Original => "Original".to_string(),
                                                 Tint::Ink([r, g, b]) => {
-                                                    format!("Tint #{r:02X}{g:02X}{b:02X}")
+                                                    format!("Override #{r:02X}{g:02X}{b:02X}")
                                                 }
                                                 Tint::Solid([r, g, b]) => {
                                                     format!("Solid #{r:02X}{g:02X}{b:02X}")

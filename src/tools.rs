@@ -162,7 +162,13 @@ impl Studio {
         }
         ui.separator();
         ui.label("Color");
-        tabs(ui, &["Original", "Tint", "Solid"], &mut self.mode);
+        let mut override_on = usize::from(self.mode != 0);
+        tabs(ui, &["Original", "Override"], &mut override_on);
+        if override_on == 0 {
+            self.mode = 0;
+        } else if self.mode == 0 {
+            self.mode = 1;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = (ui.available_width() - 7. * 29.) / 6.;
             for c in [
@@ -205,14 +211,29 @@ impl Studio {
                 ui.color_edit_button_srgb(&mut self.rgb)
                     .on_hover_text("Custom color");
             });
-            ui.label(label(if self.mode == 1 {
-                "Tint keeps dark outlines."
-            } else {
-                "Solid recolors the outlines too."
-            }));
+            if self.mode == 2 {
+                ui.horizontal(|ui| {
+                    ui.label(label("Solid fill is on."));
+                    if ui.small_button("Restore outlines").clicked() {
+                        self.mode = 1;
+                    }
+                });
+            }
         }
         ui.separator();
         ui.collapsing("Fine tuning", |ui| {
+            if self.mode != 0 {
+                let mut fill = self.mode == 2;
+                if ui
+                    .checkbox(&mut fill, "Fill dark outlines too")
+                    .on_hover_text(
+                        "Solid fill replaces shading and may make the strokes look thicker.",
+                    )
+                    .changed()
+                {
+                    self.mode = if fill { 2 } else { 1 };
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label("Canvas at scale 32")
                     .on_hover_text("Transparent margins count toward the total size.");

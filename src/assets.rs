@@ -114,6 +114,31 @@ pub struct Baked {
 }
 
 impl Baked {
+    /// Fast path for the editor. Reuse the exact shape and sample positions.
+    pub fn recolored(&self, tint: Tint) -> Self {
+        debug_assert_eq!(self.settings.tint, Tint::Original);
+        let settings = Settings {
+            tint,
+            ..self.settings
+        };
+        let n = settings.region();
+        let size = settings.size();
+        let mut pixels = self.pixels.clone();
+        raster::paint(&mut pixels, size, n, tint, settings.filter);
+        let start = (size - n) / 2;
+        let mut crop = Vec::with_capacity(self.crop.len());
+        for y in 0..n {
+            let i = (4 * ((start + y) * size + start)) as usize;
+            crop.extend_from_slice(&pixels[i..i + 4 * n as usize]);
+        }
+        Self {
+            settings,
+            pixels,
+            crop,
+            visible: self.visible,
+        }
+    }
+
     pub fn build(src: &Source, settings: Settings) -> Self {
         let n = settings.region();
         let size = settings.size();

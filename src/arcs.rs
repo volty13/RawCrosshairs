@@ -1,7 +1,6 @@
 //! Reconstruct matched pairs of outlined circular brackets. Only use the
 //! fit when both the silhouette and ink reproduce the source coverage.
 //! Other artwork (including a separate center dot) uses the normal sampler.
-use crate::raster::Tint;
 use std::f64::consts::PI;
 
 pub struct Arcs {
@@ -138,7 +137,7 @@ impl Arcs {
         }
         (outer as f64 / 64., ink as f64 / 64.)
     }
-    pub fn render(&self, dst: &mut [u8], size: u32, region: u32, tint: Tint) {
+    pub fn render(&self, dst: &mut [u8], size: u32, region: u32, legacy_ink: Option<[u8; 3]>) {
         let step = self.size / region as f64;
         let start = (size - region) / 2;
         let offset = |i: u32| (i as f64 + 0.5 - region as f64 * 0.5).abs() * step;
@@ -154,11 +153,9 @@ impl Arcs {
                     p.fill(0);
                     continue;
                 }
-                let color = match tint {
-                    Tint::Solid(rgb) => rgb,
-                    Tint::Ink(rgb) => rgb.map(|c| (c as f64 * ink / outer).round() as u8),
-                    Tint::Original => [(255. * ink / outer).round() as u8; 3],
-                };
+                let color = legacy_ink
+                    .unwrap_or([255; 3])
+                    .map(|c| (c as f64 * ink / outer).round() as u8);
                 p[..3].copy_from_slice(&color);
                 p[3] = (255. * outer).round() as u8;
             }
@@ -169,7 +166,7 @@ impl Arcs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster::{bake, Filter};
+    use crate::raster::{bake, Filter, Tint};
 
     #[test]
     fn fit_symmetric_brackets_only_and_preserve_the_center_mark() {
@@ -182,7 +179,7 @@ mod tests {
             ink: 1.16,
         };
         let mut src = vec![0; 64 * 64 * 4];
-        model.render(&mut src, 64, 64, Tint::Original);
+        model.render(&mut src, 64, 64, None);
         for y in 31..33 {
             for x in 31..33 {
                 let i = 4 * (y * 64 + x);

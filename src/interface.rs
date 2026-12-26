@@ -16,6 +16,9 @@ impl Studio {
         })
     }
     pub(super) fn thumbnail(ctx: &Context, src: &Source) -> TextureHandle {
+        Self::tinted_thumbnail(ctx, src, Tint::Original)
+    }
+    fn tinted_thumbnail(ctx: &Context, src: &Source, tint: Tint) -> TextureHandle {
         let n = src.width.max(src.height).min(96);
         let p = raster::bake(
             &src.pixels,
@@ -23,7 +26,7 @@ impl Studio {
             src.height,
             n,
             n,
-            Tint::Original,
+            tint,
             Filter::Smooth,
         );
         ctx.load_texture(
@@ -34,6 +37,21 @@ impl Studio {
     }
     pub(super) fn src(&self) -> &Source {
         &self.loadout.scan.library[self.id]
+    }
+    fn weapon_thumbnail(&mut self, ctx: &Context, key: &'static str, edit: Edit) -> TextureId {
+        if edit.settings.tint == Tint::Original {
+            return self.thumbs[edit.id].id();
+        }
+        if let Some((previous, tex)) = self.weapon_thumbs.get(key) {
+            if previous.id == edit.id && previous.settings.tint == edit.settings.tint {
+                return tex.id();
+            }
+        }
+        let tex =
+            Self::tinted_thumbnail(ctx, &self.loadout.scan.library[edit.id], edit.settings.tint);
+        let id = tex.id();
+        self.weapon_thumbs.insert(key, (edit, tex));
+        id
     }
     pub(super) fn edit(&self) -> Edit {
         Edit {
@@ -85,6 +103,7 @@ impl Studio {
         self.slots = [false; 4];
         self.extra = false;
         self.thumbs.clear();
+        self.weapon_thumbs.clear();
         self.complete_thumbs(ctx);
         self.choose_weapon(0);
         self.review = false;
@@ -339,21 +358,15 @@ impl Studio {
                             }
                             let mut title = "Unassigned";
                             if let Some(e) = self.loadout.get(w.script) {
-                                let tint = match e.settings.tint {
-                                    Tint::Ink([r, g, b]) | Tint::Solid([r, g, b]) => {
-                                        Color32::from_rgb(r, g, b)
-                                    }
-                                    _ => Color32::WHITE,
-                                };
                                 if width >= 190. {
                                     p.image(
-                                        self.thumbs[e.id].id(),
+                                        self.weapon_thumbnail(ui.ctx(), w.script, e),
                                         Rect::from_center_size(
                                             r.left_center() + vec2(20., 0.),
                                             Vec2::splat(35.),
                                         ),
                                         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                        tint,
+                                        Color32::WHITE,
                                     );
                                 }
                                 title = &self.loadout.scan.library[e.id].title;

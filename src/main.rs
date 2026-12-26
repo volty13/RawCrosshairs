@@ -4,6 +4,8 @@ mod arcs;
 mod assets;
 mod blend;
 mod catalog;
+#[cfg(test)]
+mod color_tests;
 mod config;
 mod decode;
 mod effects;
@@ -159,6 +161,7 @@ struct Studio {
     loadout: Loadout,
     id: usize,
     thumbs: Vec<TextureHandle>,
+    weapon_thumbs: std::collections::BTreeMap<&'static str, (Edit, TextureHandle)>,
     panel: bool,
     review: bool,
     preserve: bool,
@@ -169,7 +172,7 @@ struct Studio {
     extra: bool,
     effect_target: Option<&'static str>,
     effect_choice: Option<&'static str>,
-    before_crop: Vec<u8>,
+    original: Baked,
     details: bool,
     quit_pending: bool,
     base: u32,
@@ -213,21 +216,23 @@ impl Studio {
         let id = loadout.sample;
         let src = &loadout.scan.library[id];
         let rgb = [0, 255, 0];
-        let result = Baked::build(
+        let original = Baked::build(
             src,
             Settings {
                 base: 64,
                 auto: true,
                 scale: 46,
-                tint: Tint::Ink(rgb),
+                tint: Tint::Original,
                 filter: Filter::Crisp,
             },
         );
-        let texture = upload(ctx, &result);
+        let texture = upload(ctx, &original);
+        let result = original.recolored(Tint::Ink(rgb));
         let mut studio = Self {
             id,
             loadout,
             thumbs,
+            weapon_thumbs: Default::default(),
             panel: true,
             review: false,
             preserve: false,
@@ -238,7 +243,7 @@ impl Studio {
             extra: false,
             effect_target: None,
             effect_choice: None,
-            before_crop: vec![],
+            original,
             details: false,
             quit_pending: false,
             base: 64,
@@ -304,10 +309,15 @@ impl Studio {
                     },
                 );
                 self.before = upload(ctx, &before);
-                self.before_crop = before.crop;
+                self.original = before;
             }
-            self.result = Baked::build(self.src(), next);
-            self.texture = upload(ctx, &self.result);
+            self.original.settings.auto = next.auto;
+            self.result = self.original.recolored(next.tint);
+            self.texture = if next.tint == Tint::Original {
+                self.before.clone()
+            } else {
+                upload(ctx, &self.result)
+            };
             self.dirty = false;
         }
     }
@@ -362,7 +372,7 @@ impl Studio {
         let origin = (center - Vec2::splat((side / 2) as f32)).to_pos2() / dpi;
         let dst = Rect::from_min_size(origin, Vec2::splat(side as f32 / dpi));
         let crop = if original {
-            &self.before_crop
+            &self.original.crop
         } else {
             &self.result.crop
         };
@@ -431,6 +441,61 @@ mod tests {
         };
         render(ctx, studio, vec![Event::PointerMoved(pos), event(true)]);
         render(ctx, studio, vec![event(false)]);
+    }
+
+    #[test]
+    fn overriding_and_resetting_rgb_reuses_the_same_unmodified_shape() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        editor.choose_source(editor.id);
+        editor.scale = 46;
+        editor.refresh(&ctx);
+        let texture = editor.before.id();
+        let shape = editor.result.crop.clone();
+        let settings = editor.settings();
+        let bounds = editor.result.visible;
+        click(&ctx, &mut editor, "Override");
+        assert_eq!(editor.mode, 1);
+        for rgb in [
+            [255, 0, 0],
+            [0, 255, 0],
+            [2, 4, 8],
+            [255, 76, 151],
+            [0, 0, 0],
+            [0, 255, 0],
+        ] {
+            editor.rgb = rgb;
+            render(&ctx, &mut editor, vec![]);
+            assert_eq!(editor.before.id(), texture);
+            assert_eq!(
+                editor.settings(),
+                Settings {
+                    tint: Tint::Ink(rgb),
+                    ..settings
+                }
+            );
+            assert_eq!(editor.result.visible, bounds);
+            assert_eq!(
+                editor.result.crop,
+                Baked::build(editor.src(), editor.settings()).crop
+            );
+            for (p, q) in shape
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(editor.result.crop.as_chunks::<4>().0)
+            {
+                assert_eq!(p[3], q[3]);
+                if p[..3] == [0; 3] && p[3] != 0 {
+                    assert_eq!(q[..3], [0; 3]);
+                }
+            }
+        }
+        click(&ctx, &mut editor, "Original");
+        assert_eq!(editor.result.crop, shape);
+        assert_eq!(editor.texture.id(), texture);
+        assert!(editor.loadout.pending.is_empty());
     }
 
     #[test]

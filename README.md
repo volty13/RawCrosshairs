@@ -1,6 +1,6 @@
-# Reticle 0.3.0
+# Reticle 0.3.1
 
-A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.3.0.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
+A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.3.1.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
 
 ## Edit a loadout
 
@@ -28,7 +28,7 @@ The class checkbox follows the selected class. **Clear** unchecks the slots. **M
 cl_crosshair_file ""; cl_crosshair_scale 32; cl_crosshair_red 255; cl_crosshair_green 255; cl_crosshair_blue 255; crosshair 1
 ```
 
-**Why 32?** Reticle bakes the selected scale into the VTF and script region. Applying the same enlargement in TF2 a second time would enlarge it again. The empty global file lets weapon assignments show. White global RGB preserves the baked color. To make one white crosshair green, choose **Tint** and the green swatch, then leave the game RGB white.
+**Why 32?** Reticle bakes the selected scale into the VTF and script region. Applying the same enlargement in TF2 a second time would enlarge it again. The empty global file lets weapon assignments show. White global RGB preserves the baked color. To make one white crosshair green, choose **Override** and the green swatch, then leave the game RGB white.
 
 ## Explosion effects
 
@@ -58,7 +58,9 @@ At scale 46, Pixel keeps the white strokes of the tested smallcrosshair7, smallc
 
 **Smooth** uses bilinear interpolation for enlargement and area averaging for reduction. **Pixel** is the former Sharp mode and uses nearest-neighbor sampling. Each mode starts from the original artwork. The 4× and 8× views magnify actual output pixels so you can inspect the edges. Judge normal appearance at 1× or in fullscreen.
 
-**Original** keeps RGB. **Tint** applies the selected RGB according to brightness and preserves black outlines. **Solid** colors every visible pixel including outlines. Both preserve the alpha mask.
+**Original** keeps the original colors. **Override** changes only RGB, keeping the center, size, filter, opacity, edge shading and black outlines. A swatch turns on Override. Every adjustment starts from the original sampled texture so repeated edits cannot accumulate blur. The brightest RGB channel at each pixel determines the strength of the new color. Older saved tints may look a little brighter on colored source artwork. Hold **Space** to compare with the original.
+
+**Fine tuning → Fill dark outlines too** is a separate, optional solid fill. It can make the strokes look thicker. Old Solid assignments still open with this option on. Use **Restore outlines** to switch back to regular Override. Contrast against a background may affect apparent thickness even with identical coverage.
 
 ## Files and recovery
 
@@ -93,6 +95,10 @@ The updated fullscreen renderer was compared with saved lossless TF2 frames from
 
 Partial alpha is now blended in linear light over the scene. The optional scope rim is a separate overlay. The measurements cover these specific assets and backgrounds. Different graphics settings, resolutions and artwork can change the result.
 
+### Color verification in 0.3.1
+
+The editor and encoded VTFs were checked for identical alpha at every pixel across six source files, all integer Auto scales from 8 through 96, and all three manual filters at 46. The editor was also captured at 1× on a neutral background with original, green, pink and cyan colors. At scale 46, Crosshair 7 stayed 20 × 20 px, Sniper stayed 32 × 18 px, and Default Edit New Outline stayed 44 × 28 px. The twelve captures kept the same center. These color checks used the actual editor and decoded exports. They did not require a live match.
+
 ## Build and test
 
 Use current stable Rust on Windows with the MSVC C++ build tools. Run these commands in the extracted source directory.
@@ -103,12 +109,12 @@ cargo test --release --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-The two optional integration tests expect a locally installed complete 62-script crosshair pack. They read the detected pack and test installation in temporary directories.
+The three optional integration tests read a locally installed complete 62-script crosshair pack. Installation tests use temporary directories. The color check also expects the six named source textures listed in src/color_tests.rs.
 
 ```text
 cargo test --release --locked -- --ignored --nocapture
 ```
 
-To start directly in the scoped preview, run `Reticle-0.3.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
+To start directly in the scoped preview, run `Reticle-0.3.1.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
 
 
