@@ -330,9 +330,12 @@ impl Studio {
         ui.add(Slider::new(&mut self.scale, 8..=96).show_value(false));
         tabs(ui, &["Crisp", "Smooth", "Pixel"], &mut self.filter);
         ui.label(label(match Filter::UI[self.filter] {
+            Filter::Crisp if self.src().preferred == Filter::Sharp => {
+                "Try Pixel for thinner, harder edges."
+            }
             Filter::Crisp => "Anti-aliased edges at the selected size.",
             Filter::Smooth => "Soft transitions between source pixels.",
-            Filter::Sharp => "Nearest neighbor for hard pixel edges.",
+            Filter::Sharp => "Keeps straight edges on the pixel grid.",
         }));
         ui.separator();
         section(ui, "COLOR");

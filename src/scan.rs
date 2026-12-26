@@ -278,13 +278,14 @@ fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, S
         return Err("Empty crosshair region".into());
     }
     let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let preferred = crate::raster::Filter::for_source(bytes, &pixels, width, height);
     Ok(Source {
         pixels,
         width,
         height,
         title,
         opaque,
-        preferred: crate::raster::Filter::for_source(bytes),
+        preferred,
     })
 }
 

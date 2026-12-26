@@ -28,14 +28,61 @@ impl Filter {
             Self::Crisp => "c",
         }
     }
-    pub fn for_source(bytes: &[u8]) -> Self {
-        // Respect VTF point sampling when the artist explicitly selected it.
-        if bytes.starts_with(b"VTF\0") && bytes.get(20).is_some_and(|b| b & 1 != 0) {
+    pub fn for_source(bytes: &[u8], pixels: &[u8], width: u32, height: u32) -> Self {
+        let point = bytes.starts_with(b"VTF\0") && bytes.get(20).is_some_and(|b| b & 1 != 0);
+        if point || straight_cross(pixels, width as usize, height as usize) {
             Self::Sharp
         } else {
             Self::Crisp
         }
     }
+}
+
+// Choose from the decoded sprite, including its outline. A hard-edged plus
+// is exactly the union of two rectangles. Test the entire mask so curved,
+// tapered, split or antialiased artwork keeps the usual Crisp default.
+fn straight_cross(pixels: &[u8], w: usize, h: usize) -> bool {
+    if w < 3 || h < 3 || pixels.len() != 4 * w * h {
+        return false;
+    }
+    let rgba = pixels.as_chunks::<4>().0;
+    let Some(top) = rgba.iter().position(|p| p[3] != 0) else {
+        return false;
+    };
+    let bottom = rgba.iter().rposition(|p| p[3] != 0).unwrap();
+    let (y0, y1) = (top / w, bottom / w + 1);
+    let (mut x0, mut x1) = (w, 0);
+    for (i, p) in rgba[top..=bottom].iter().enumerate() {
+        if p[3] == 0 {
+            continue;
+        }
+        if p[3] != 255 {
+            return false;
+        }
+        let x = (i + top) % w;
+        x0 = x0.min(x);
+        x1 = x1.max(x + 1);
+    }
+    // At the top edge only the vertical stroke is present. At the left
+    // edge only the horizontal stroke is present. Ignore canvas padding.
+    let visible = |x: usize, y: usize| rgba[y * w + x][3] != 0;
+    let vx = top % w;
+    let vw = (vx..x1).take_while(|&x| visible(x, y0)).count();
+    let Some(hy) = (y0..y1).find(|&y| visible(x0, y)) else {
+        return false;
+    };
+    let hh = (hy..y1).take_while(|&y| visible(x0, y)).count();
+    if vw * 2 > x1 - x0
+        || hh * 2 > y1 - y0
+        || (vx - x0).abs_diff(x1 - vx - vw) > 1
+        || (hy - y0).abs_diff(y1 - hy - hh) > 1
+    {
+        return false;
+    }
+    (y0..y1).all(|y| {
+        (x0..x1)
+            .all(|x| visible(x, y) == ((vx..vx + vw).contains(&x) || (hy..hy + hh).contains(&y)))
+    })
 }
 
 /// Make a sampling table for one axis. Both axes use the longer source side
@@ -296,8 +343,55 @@ mod tests {
     fn choose_filter_from_vtf_header() {
         for (point, filter) in [(true, Filter::Sharp), (false, Filter::Crisp)] {
             let bytes = crate::vtf::encode(16, &[255; 16 * 16 * 4], point).unwrap();
-            assert_eq!(Filter::for_source(&bytes), filter);
+            assert_eq!(
+                Filter::for_source(&bytes, &[255; 16 * 16 * 4], 16, 16),
+                filter
+            );
         }
+    }
+
+    #[test]
+    fn straight_crosses_open_in_pixel_and_keep_thin_arms_at_scale_46() {
+        for (wide, tall, outline, expected_pixels) in [
+            (14usize, 14usize, 0usize, 76),
+            (22, 12, 0, 96),
+            (14, 14, 1, 76),
+        ] {
+            let mut src = vec![0; 64 * 64 * 4];
+            for y in 0..64usize {
+                for x in 0..64usize {
+                    let dx = x.max(63 - x) - 32;
+                    let dy = y.max(63 - y) - 32;
+                    let cross = |pad| {
+                        (dx < wide / 2 + pad && dy < 1 + pad)
+                            || (dy < tall / 2 + pad && dx < 1 + pad)
+                    };
+                    if cross(outline) {
+                        let col = if cross(0) { 255 } else { 0 };
+                        let i = 4 * (64 * y + x);
+                        src[i..i + 4].copy_from_slice(&[col, col, col, 255]);
+                    }
+                }
+            }
+            let filter = Filter::for_source(&[], &src, 64, 64);
+            assert_eq!(filter, Filter::Sharp);
+            let out = bake(&src, 64, 64, 92, 92, Tint::Original, filter);
+            assert_eq!(
+                out.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] == 255)
+                    .count(),
+                expected_pixels
+            );
+            // A hole or a soft edge means the sprite is not a solid plus.
+            for alpha in [0, 127] {
+                src[4 * (64 * 31 + 31) + 3] = alpha;
+                assert_eq!(Filter::for_source(&[], &src, 64, 64), Filter::Crisp);
+            }
+        }
+        let (split, w, h) = example();
+        assert_eq!(Filter::for_source(&[], &split, w, h), Filter::Crisp);
     }
 
     #[test]

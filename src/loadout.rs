@@ -71,6 +71,8 @@ impl Loadout {
                     Filter::Smooth
                 } else if managed && src.title.ends_with("_c") {
                     Filter::Crisp
+                } else if managed && src.title.ends_with("_p") {
+                    Filter::Sharp
                 } else {
                     src.preferred
                 },
@@ -204,6 +206,26 @@ impl Loadout {
 mod tests {
     use super::*;
     #[test]
+    fn manual_filter_wins_over_the_artwork_default_and_survives_switches() {
+        let mut plan = Loadout::from(None);
+        let key = plan.active();
+        plan.scan.library[plan.sample].preferred = Filter::Sharp;
+        plan.scan.assignments.insert(key.into(), plan.sample);
+        let mut current = plan.installed(key).unwrap();
+        assert_eq!(current.settings.filter, Filter::Sharp);
+        current.settings.filter = Filter::Crisp;
+        plan.stage(key, current);
+        plan.current = 1;
+        assert_ne!(plan.active(), key);
+        plan.current = 0;
+        assert_eq!(plan.get(plan.active()), Some(current));
+        plan.pending.clear();
+        plan.scan.packs.insert(key.into(), "!Reticle".into());
+        plan.scan.settings.insert(key.into(), current.settings);
+        assert_eq!(plan.installed(key), Some(current));
+    }
+
+    #[test]
     fn explicit_assign_bakes_current_unmodified_pack_preview() {
         let mut plan = Loadout::from(None);
         let key = plan.active();
@@ -240,7 +262,13 @@ mod tests {
             assert!(plan.installed(w.script).is_some(), "Missing {}", w.script);
         }
         for s in &plan.scan.library {
-            println!("{} {}×{}", s.title, s.width, s.height);
+            println!(
+                "{} {}×{}  {}",
+                s.title,
+                s.width,
+                s.height,
+                ["Crisp", "Smooth", "Pixel"][s.preferred.tab()]
+            );
         }
         let mut first = plan.get(plan.active()).unwrap();
         first.settings.tint = Tint::Ink([0, 255, 0]);

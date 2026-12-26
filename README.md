@@ -1,6 +1,6 @@
-# Reticle 0.2.1
+# Reticle 0.2.2
 
-A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.2.1.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
+A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.2.2.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
 
 ## Edit a loadout
 
@@ -30,9 +30,13 @@ cl_crosshair_file ""; cl_crosshair_scale 32; cl_crosshair_red 255; cl_crosshair_
 
 At scale 32, the canvas determines the reference size. For an imported image the initial value is the longer side, limited to 8–256 px. The final square region is the canvas multiplied by the chosen scale and divided by 32, rounded to the closest pixel and limited to 1–768 px. A 64 px canvas at scale 46 gives a 92 px region inside a 128 px VTF. **Visible** counts the bounding box of nontransparent pixels.
 
-**Crisp** is the default for PNGs and VTFs without the point sampling flag. When enlarging a matching pair of outlined, circular brackets, Reticle fits the original silhouette and white stroke separately. It draws their curves using 64 subpixel samples per edge pixel. The center mark and other artwork use alpha-aware cubic interpolation with bounds to suppress halos. At native size the visible source pixels are preserved. Reductions average the area covered by each output pixel.
+Reticle chooses an initial filter from the artwork, after cropping the sprite to its weapon-script region. It uses **Pixel** for hard-edged plus signs, including outlined versions and crosses with unequal arms. Point-sampled VTFs also open in Pixel. Other artwork starts in **Crisp**. You can change the selected filter for any weapon. Pending edits and saved Reticle settings keep their chosen filter.
 
-**Smooth** uses bilinear interpolation for enlargement and area averaging for reduction. **Pixel** is the former Sharp mode and uses nearest-neighbor sampling. Explicit point-sampled VTFs open in Pixel mode. Previously saved Reticle edits keep their saved filter. Choose Crisp to update an older edit. Each mode starts from the original artwork. The 4× and 8× views magnify actual output pixels so you can inspect the edges. Judge normal appearance at 1× or in fullscreen.
+At scale 46, Pixel keeps the white strokes of the tested smallcrosshair7, smallcrosshair7OL and sniper assets two pixels wide. The curved default_edit_new_outline retains its Crisp rendering. These defaults depend on the artwork and work with renamed files. To use the new default on a previously installed Crisp variant, select Pixel for that weapon, then review and install the change.
+
+**Crisp** smooths edges at the target size. When enlarging a matching pair of outlined, circular brackets, Reticle fits the original silhouette and white stroke separately. It draws their curves using 64 subpixel samples per edge pixel. The center mark and other artwork use alpha-aware cubic interpolation with bounds to suppress halos. At native size the visible source pixels are preserved. Reductions average the area covered by each output pixel.
+
+**Smooth** uses bilinear interpolation for enlargement and area averaging for reduction. **Pixel** is the former Sharp mode and uses nearest-neighbor sampling. Each mode starts from the original artwork. The 4× and 8× views magnify actual output pixels so you can inspect the edges. Judge normal appearance at 1× or in fullscreen.
 
 **Original** keeps RGB. **Tint** applies the selected RGB according to brightness and preserves black outlines. **Solid** colors every visible pixel including outlines. Both preserve the alpha mask.
 
@@ -77,4 +81,4 @@ The optional integration test expects a locally installed complete 62-script cro
 cargo test --release --locked detected_pack_round_trip -- --ignored --nocapture
 ```
 
-To start directly in the scoped preview, run `Reticle-0.2.1.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
+To start directly in the scoped preview, run `Reticle-0.2.2.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.

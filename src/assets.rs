@@ -75,13 +75,14 @@ impl Source {
             return Err("The entire image is transparent.".into());
         }
         let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        let preferred = Filter::for_source(bytes, &pixels, width, height);
         Ok(Self {
             pixels,
             width,
             height,
             title,
             opaque,
-            preferred: Filter::for_source(bytes),
+            preferred,
         })
     }
 }

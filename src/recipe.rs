@@ -89,6 +89,32 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
 mod tests {
     use super::*;
     #[test]
+    fn older_crisp_recipe_reopens_on_new_pixel_default() {
+        let mut src = Source::example();
+        for (i, p) in src.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            let line = (25..39).contains(&x) && (31..33).contains(&y)
+                || (25..39).contains(&y) && (31..33).contains(&x);
+            *p = if line { [255; 4] } else { [0; 4] };
+        }
+        for filter in Filter::UI {
+            let settings = Settings {
+                base: 64,
+                scale: 46,
+                tint: Tint::Original,
+                filter,
+            };
+            let mut actual = src.clone();
+            actual.width = 92;
+            actual.height = 92;
+            actual.pixels = Baked::build(&src, settings).crop;
+            let (original, restored) = recover(&encode(&src, settings).unwrap(), &actual).unwrap();
+            assert_eq!(original.preferred, Filter::Sharp);
+            assert_eq!(restored, settings);
+        }
+    }
+
+    #[test]
     fn non_destructive_round_trip_and_external_edits() {
         let src = Source::example();
         let settings = Settings {
