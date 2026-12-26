@@ -50,7 +50,7 @@ impl Studio {
         self.id = id;
         self.base = self.src().width.max(self.src().height).clamp(8, 256);
         self.mode = 0;
-        self.filter = 0;
+        self.filter = self.src().preferred.tab();
         self.dirty = true;
         self.commit();
     }
@@ -62,13 +62,13 @@ impl Studio {
                 base: 64,
                 scale: 46,
                 tint: Tint::Ink([0, 255, 0]),
-                filter: Filter::Sharp,
+                filter: Filter::Crisp,
             },
         });
         self.id = e.id;
         self.base = e.settings.base;
         self.scale = e.settings.scale;
-        self.filter = usize::from(e.settings.filter == Filter::Smooth);
+        self.filter = e.settings.filter.tab();
         self.mode = match e.settings.tint {
             Tint::Original => 0,
             Tint::Ink(rgb) => {
@@ -296,6 +296,7 @@ impl Studio {
                 });
             if ui
                 .add_sized([ui.available_width(), 30.], Button::new("Assign"))
+                .on_hover_text("Queue this preview at the selected size, including an unchanged crosshair from another pack.")
                 .clicked()
             {
                 self.loadout.all(self.edit(), self.scope);

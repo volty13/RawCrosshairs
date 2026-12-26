@@ -16,6 +16,7 @@ pub struct Source {
     pub height: u32,
     pub title: String,
     pub opaque: bool,
+    pub preferred: Filter,
 }
 
 impl Source {
@@ -27,6 +28,7 @@ impl Source {
             height,
             title: "Split dot".into(),
             opaque: false,
+            preferred: Filter::Crisp,
         }
     }
 
@@ -79,6 +81,7 @@ impl Source {
             height,
             title,
             opaque,
+            preferred: Filter::for_source(bytes),
         })
     }
 }
@@ -162,11 +165,7 @@ impl Baked {
             Tint::Solid([r, g, b]) => format!("fill_{r:02x}{g:02x}{b:02x}"),
             Tint::Ink([r, g, b]) => format!("tint_{r:02x}{g:02x}{b:02x}"),
         };
-        let filter = if self.settings.filter == Filter::Sharp {
-            "p"
-        } else {
-            "s"
-        };
+        let filter = self.settings.filter.suffix();
         format!("rt_{clean}_{mode}_{}{filter}", self.settings.region())
     }
 
@@ -178,7 +177,7 @@ impl Baked {
         }
         let n = self.settings.region();
         let size = self.settings.size();
-        let vtf = vtf::encode(size, &self.pixels, self.settings.filter == Filter::Sharp)?;
+        let vtf = vtf::encode(size, &self.pixels, self.settings.filter != Filter::Smooth)?;
         let base = self.name(label);
         let (name, dir) = (1..=999)
             .map(|i| {

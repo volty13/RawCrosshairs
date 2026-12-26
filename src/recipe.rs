@@ -24,7 +24,11 @@ pub fn encode(src: &Source, settings: Settings) -> Result<Vec<u8>, String> {
     out.extend((settings.base as u16).to_le_bytes());
     out.extend([
         settings.scale as u8,
-        u8::from(settings.filter == Filter::Smooth),
+        match settings.filter {
+            Filter::Sharp => 0,
+            Filter::Smooth => 1,
+            Filter::Crisp => 2,
+        },
         mode,
     ]);
     out.extend(rgb);
@@ -50,6 +54,7 @@ pub fn recover(data: &[u8], actual: &Source) -> Option<(Source, Settings)> {
     let filter = match data[7] {
         0 => Filter::Sharp,
         1 => Filter::Smooth,
+        2 => Filter::Crisp,
         _ => return None,
     };
     let rgb = [data[9], data[10], data[11]];
@@ -99,6 +104,7 @@ mod tests {
             width: 92,
             height: 92,
             opaque: false,
+            preferred: Filter::Sharp,
         };
         let (original, recovered) = recover(&bytes, &actual).unwrap();
         assert_eq!(original.pixels, src.pixels);

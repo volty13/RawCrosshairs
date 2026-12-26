@@ -13,6 +13,29 @@ pub enum Tint {
 pub enum Filter {
     Sharp,
     Smooth,
+    Crisp,
+}
+
+impl Filter {
+    pub const UI: [Self; 3] = [Self::Crisp, Self::Smooth, Self::Sharp];
+    pub fn tab(self) -> usize {
+        Self::UI.iter().position(|&f| f == self).unwrap()
+    }
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Sharp => "p",
+            Self::Smooth => "s",
+            Self::Crisp => "c",
+        }
+    }
+    pub fn for_source(bytes: &[u8]) -> Self {
+        // Respect VTF point sampling when the artist explicitly selected it.
+        if bytes.starts_with(b"VTF\0") && bytes.get(20).is_some_and(|b| b & 1 != 0) {
+            Self::Sharp
+        } else {
+            Self::Crisp
+        }
+    }
 }
 
 /// Make a sampling table for one axis. Both axes use the longer source side
@@ -50,9 +73,24 @@ fn axis(len: u32, longest: u32, region: u32, filter: Filter) -> Vec<Vec<(usize, 
             let pos = (center - 0.5).clamp(0.0, limit - 1.0);
             let p = pos.floor() as usize;
             let frac = pos.fract();
-            taps.push((p, (1.0 - frac) * coverage));
-            if frac > 0.0 {
-                taps.push((p + 1, frac * coverage));
+            if filter == Filter::Crisp && frac > 0.0 {
+                // Catmull-Rom reconstruction at pixel centers. Clamp the
+                // result to the central footprint below to prevent ringing.
+                let t = frac;
+                let u = 1.0 - t;
+                for (idx, weight) in [
+                    (p.saturating_sub(1), -0.5 * t * u * u),
+                    (p, u * (1.0 + t - 1.5 * t * t)),
+                    (p + 1, t * (1.0 + u - 1.5 * u * u)),
+                    ((p + 2).min(len as usize - 1), -0.5 * t * t * u),
+                ] {
+                    taps.push((idx, weight * coverage));
+                }
+            } else {
+                taps.push((p, (1.0 - frac) * coverage));
+                if frac > 0.0 {
+                    taps.push((p + 1, frac * coverage));
+                }
             }
         }
         table.push(taps);
@@ -80,6 +118,12 @@ pub fn bake(
     let base = ((size - region) / 2) as usize;
     let stride = size as usize;
     let mut dst = vec![0u8; stride * stride * 4];
+    let cubic = filter == Filter::Crisp && region > longest;
+    let arcs = if cubic && width == height {
+        crate::arcs::fit(src, width)
+    } else {
+        None
+    };
     for (y, rows) in ys.iter().enumerate() {
         if rows.is_empty() {
             continue;
@@ -87,9 +131,24 @@ pub fn bake(
         for (x, cols) in xs.iter().enumerate() {
             let mut rgb = [0.0; 3];
             let mut alpha = 0.0;
+            let mut min_a: f64 = 255.0;
+            let mut max_a: f64 = 0.0;
+            let mut lo = [255.0f64; 3];
+            let mut hi = [0.0f64; 3];
             for &(row, wy) in rows {
                 for &(col, wx) in cols {
                     let index = 4 * (row * width as usize + col);
+                    if cubic && wx > 0.0 && wy > 0.0 {
+                        let opacity = src[index + 3] as f64;
+                        min_a = min_a.min(opacity);
+                        max_a = max_a.max(opacity);
+                        if opacity > 0.0 {
+                            for c in 0..3 {
+                                lo[c] = lo[c].min(src[index + c] as f64);
+                                hi[c] = hi[c].max(src[index + c] as f64);
+                            }
+                        }
+                    }
                     let a = src[index + 3] as f64 * wx * wy;
                     alpha += a;
                     for c in 0..3 {
@@ -99,6 +158,14 @@ pub fn bake(
             }
             if alpha < 0.5 {
                 continue;
+            }
+            if cubic {
+                if max_a == 0.0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    rgb[c] = (rgb[c] / alpha).clamp(lo[c], hi[c]) * alpha;
+                }
             }
             let color = match tint {
                 Tint::Original => rgb.map(|v| (v / alpha).round() as u8),
@@ -111,8 +178,14 @@ pub fn bake(
             };
             let index = 4 * ((base + y) * stride + base + x);
             dst[index..index + 3].copy_from_slice(&color);
+            if cubic && width == height {
+                alpha = alpha.clamp(min_a, max_a);
+            }
             dst[index + 3] = alpha.round() as u8;
         }
+    }
+    if let Some(arcs) = arcs {
+        arcs.render(&mut dst, size, region, tint);
     }
     if filter == Filter::Smooth {
         extend_edges(&mut dst, stride, base, region as usize);
@@ -206,8 +279,30 @@ mod tests {
     }
 
     #[test]
+    fn crisp_preserves_native_pixels_and_rejects_transparent_color_bleed() {
+        let src = [0, 255, 0, 255, 255, 0, 0, 0, 0, 255, 0, 255, 255, 0, 0, 0];
+        let big = bake(&src, 2, 2, 9, 9, Tint::Original, Filter::Crisp);
+        let pixels = big.as_chunks::<4>().0;
+        assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+        assert!(pixels.iter().all(|p| p[3] == 0 || p[..3] == [0, 255, 0]));
+        let (source, w, h) = example();
+        assert_eq!(
+            bake(&source, w, h, w, w, Tint::Original, Filter::Crisp),
+            source
+        );
+    }
+
+    #[test]
+    fn choose_filter_from_vtf_header() {
+        for (point, filter) in [(true, Filter::Sharp), (false, Filter::Crisp)] {
+            let bytes = crate::vtf::encode(16, &[255; 16 * 16 * 4], point).unwrap();
+            assert_eq!(Filter::for_source(&bytes), filter);
+        }
+    }
+
+    #[test]
     fn centers_a_wide_image_in_an_odd_crop() {
-        for filter in [Filter::Sharp, Filter::Smooth] {
+        for filter in Filter::UI {
             let bytes = bake(&[255; 12], 3, 1, 3, 8, Tint::Original, filter);
             for (p, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 let on = p / 8 == 3 && (2..5).contains(&(p % 8));

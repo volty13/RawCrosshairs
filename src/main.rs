@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod arcs;
 mod assets;
 mod catalog;
 mod config;
@@ -54,7 +55,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Reticle  /  TF2 crosshairs",
+        concat!("Reticle  /  TF2 crosshairs  ·  ", env!("CARGO_PKG_VERSION")),
         opts,
         Box::new(move |cc| {
             let mut app = Studio::new(&cc.egui_ctx);
@@ -199,7 +200,7 @@ impl Studio {
                 base: 64,
                 scale: 46,
                 tint: Tint::Ink(rgb),
-                filter: Filter::Sharp,
+                filter: Filter::Crisp,
             },
         );
         let texture = upload(ctx, &result);
@@ -241,11 +242,7 @@ impl Studio {
             base: self.base,
             scale: self.scale,
             tint,
-            filter: if self.filter == 0 {
-                Filter::Sharp
-            } else {
-                Filter::Smooth
-            },
+            filter: Filter::UI[self.filter],
         }
     }
     fn refresh(&mut self, ctx: &Context) {
@@ -331,7 +328,12 @@ impl Studio {
         });
         ui.spacing_mut().slider_width = ui.available_width();
         ui.add(Slider::new(&mut self.scale, 8..=96).show_value(false));
-        tabs(ui, &["Sharp", "Smooth"], &mut self.filter);
+        tabs(ui, &["Crisp", "Smooth", "Pixel"], &mut self.filter);
+        ui.label(label(match Filter::UI[self.filter] {
+            Filter::Crisp => "Anti-aliased edges at the selected size.",
+            Filter::Smooth => "Soft transitions between source pixels.",
+            Filter::Sharp => "Nearest neighbor for hard pixel edges.",
+        }));
         ui.separator();
         section(ui, "COLOR");
         tabs(ui, &["Original", "Tint", "Solid"], &mut self.mode);

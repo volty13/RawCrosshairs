@@ -69,8 +69,10 @@ impl Loadout {
                 tint: Tint::Original,
                 filter: if managed && src.title.ends_with("_s") {
                     Filter::Smooth
+                } else if managed && src.title.ends_with("_c") {
+                    Filter::Crisp
                 } else {
-                    Filter::Sharp
+                    src.preferred
                 },
             },
         })
@@ -97,7 +99,18 @@ impl Loadout {
                 3 => true,
                 _ => w.script == current.script,
             } {
-                self.stage(w.script, edit);
+                // Explicit Assign also bakes an existing third-party sprite at
+                // its current scale, even when no slider was changed.
+                if self
+                    .scan
+                    .packs
+                    .get(w.script)
+                    .is_some_and(|p| !p.eq_ignore_ascii_case("!Reticle"))
+                {
+                    self.pending.insert(w.script, edit);
+                } else {
+                    self.stage(w.script, edit);
+                }
             }
         }
     }
@@ -150,11 +163,7 @@ impl Loadout {
                 .fold(0xcbf29ce484222325u64, |a, &v| {
                     (a ^ u64::from(v)).wrapping_mul(0x100000001b3)
                 });
-            let filter = if edit.settings.filter == Filter::Sharp {
-                "p"
-            } else {
-                "s"
-            };
+            let filter = edit.settings.filter.suffix();
             let name = format!("rt_{checksum:016x}_{n}_{filter}");
             let block = vtf::script(&name, size, n);
             let patched = kv::patch(script, &block).map_err(|e| format!("{key} · {e}"))?;
@@ -170,7 +179,7 @@ impl Loadout {
                 files.push((format!("{path}.vmt"), vtf::material(&name).into_bytes()));
                 files.push((
                     format!("{path}.vtf"),
-                    vtf::encode(size, &baked.pixels, edit.settings.filter == Filter::Sharp)?,
+                    vtf::encode(size, &baked.pixels, edit.settings.filter != Filter::Smooth)?,
                 ));
             }
         }
@@ -194,6 +203,25 @@ impl Loadout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_assign_bakes_current_unmodified_pack_preview() {
+        let mut plan = Loadout::from(None);
+        let key = plan.active();
+        plan.scan.packs.insert(key.into(), "Old pack".into());
+        plan.scan.assignments.insert(key.into(), plan.sample);
+        plan.cfg.scale = 46;
+        let current = plan.installed(key).unwrap();
+        assert_eq!(current.settings.filter, Filter::Crisp);
+        assert!(plan.pending.is_empty());
+        plan.all(current, 0);
+        assert_eq!(plan.pending.len(), 1);
+        assert_eq!(plan.pending[key], current);
+        plan.scan.packs.insert(key.into(), "!Reticle".into());
+        plan.scan.settings.insert(key.into(), current.settings);
+        plan.all(current, 0);
+        assert!(plan.pending.is_empty());
+    }
+
     #[test]
     #[ignore = "Read-only local pack integration check, install only to new temp directory"]
     fn detected_pack_round_trip() {

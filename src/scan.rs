@@ -284,6 +284,7 @@ fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, S
         height,
         title,
         opaque,
+        preferred: crate::raster::Filter::for_source(bytes),
     })
 }
 

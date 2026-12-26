@@ -1,13 +1,13 @@
-# Reticle 0.2.0
+# Reticle 0.2.1
 
-A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.2.0.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
+A portable Windows x64 editor for static Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.2.1.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
 
 ## Edit a loadout
 
 1. Open **TF2 setup** to check the detected folder, saved scale, color, and any scan warnings. Use **Choose TF2 folder** to point to Team Fortress 2 or its tf folder. **Rescan** loads changes made outside Reticle.
 2. Choose a **Class** and **Weapon** or click a weapon card. Select a crosshair by its thumbnail or use the arrows. Weapons using the same TF2 script share one assignment. The editor lists shared names for the current gun.
 3. Drop a transparent PNG or a static VTF onto the window, or use **Import**. The image becomes the pending selection for this weapon. Transparent margins count toward size. Opaque backgrounds stay visible.
-4. Adjust the canvas, scale, filter and color. Your edits stay pending when you switch weapons. **Reset** reverts the current script. To copy an edit to a class, slot or every weapon, choose that group next to **Assign** and click **Assign**.
+4. Adjust the canvas, scale, filter and color. Your edits stay pending when you switch weapons. **Reset** reverts the current script. To copy an edit to a class, slot or every weapon, choose that group next to **Assign** and click **Assign**. To bake an existing third-party crosshair at its current size with the new filter, click **Assign** even if you have left all sliders unchanged.
 5. For a standalone conversion, choose **Export**. A new folder contains the VTF, its VMT, a cropped PNG, a crosshair block and manual installation notes. The block belongs inside TextureData in a complete weapon script.
 6. To use the loadout in TF2, close the game. Open **Review & install** and check the number of scripts. Undo individual edits there or discard all pending edits. If your saved scale differs from 32, the checked option also bakes the other recognized assignments at their current scale. This preserves their intended size when you switch the game to 32. Clearing it limits the changes to your edits, so untouched weapons can change size when you switch global scale.
 7. Click **Install / Update**. Copy the settings from **TF2 setup**, launch TF2 and paste them into the console. Record your old values first. Global settings affect every weapon.
@@ -30,7 +30,9 @@ cl_crosshair_file ""; cl_crosshair_scale 32; cl_crosshair_red 255; cl_crosshair_
 
 At scale 32, the canvas determines the reference size. For an imported image the initial value is the longer side, limited to 8–256 px. The final square region is the canvas multiplied by the chosen scale and divided by 32, rounded to the closest pixel and limited to 1–768 px. A 64 px canvas at scale 46 gives a 92 px region inside a 128 px VTF. **Visible** counts the bounding box of nontransparent pixels.
 
-**Sharp** uses nearest-neighbor sampling and point filtering. It preserves hard edges, but enlarged diagonal edges can show steps. **Smooth** averages pixels when reducing and interpolates when enlarging. Both start from the original artwork, so repeated slider changes never compound blur. A larger original can supply more detail.
+**Crisp** is the default for PNGs and VTFs without the point sampling flag. When enlarging a matching pair of outlined, circular brackets, Reticle fits the original silhouette and white stroke separately. It draws their curves using 64 subpixel samples per edge pixel. The center mark and other artwork use alpha-aware cubic interpolation with bounds to suppress halos. At native size the visible source pixels are preserved. Reductions average the area covered by each output pixel.
+
+**Smooth** uses bilinear interpolation for enlargement and area averaging for reduction. **Pixel** is the former Sharp mode and uses nearest-neighbor sampling. Explicit point-sampled VTFs open in Pixel mode. Previously saved Reticle edits keep their saved filter. Choose Crisp to update an older edit. Each mode starts from the original artwork. The 4× and 8× views magnify actual output pixels so you can inspect the edges. Judge normal appearance at 1× or in fullscreen.
 
 **Original** keeps RGB. **Tint** applies the selected RGB according to brightness and preserves black outlines. **Solid** colors every visible pixel including outlines. Both preserve the alpha mask.
 
@@ -45,7 +47,7 @@ At scale 32, the canvas determines the reference size. For an imported image the
 
 ## Scale check
 
-Compared the actual fullscreen editor render with uncompressed in-game captures from an isolated profile at 2560 × 1440. The sample was a 64 px outlined crosshair using Sharp, tinted green. A different weapon script supplied each baked size. The game used scale 32.
+Compared the actual fullscreen editor render with uncompressed in-game captures from an isolated profile at 2560 × 1440. The sample was a 64 px outlined crosshair using Pixel (formerly Sharp), tinted green. A different weapon script supplied each baked size. The game used scale 32.
 
 | Editor scale | Script region | Bright green span | Matching bright pixels | Fully opaque pixels checked |
 | --- | --- | --- | --- | --- |
@@ -54,6 +56,10 @@ Compared the actual fullscreen editor render with uncompressed in-game captures 
 | 46 | 92 px | 40 × 26 | 132 | 212 |
 
 Every bright green coordinate matched in the central 110 × 110 px comparison area. The comparison used green over 210 and at least 80 levels above red and blue. All 448 fully opaque pixels were within 4 levels per channel. Semi-transparent edges blend with the scene and can differ in color. This test covers the specified artwork, sizes, filter and resolution. Stretched displays, dynamic weapon scaling and alternate rendering settings were not measured.
+
+### Crisp mode in 0.2.1
+
+The Scout test used default_edit_new_outline at scale 46. The 64 px source becomes a 92 px region. The previous nearest-neighbor output had a 46 × 28 px nontransparent bounding box. The fitted edges occupy 44 × 28 px. The script scale and center stay the same. The new build was checked in the fullscreen editor at 2560 × 1440. The decoded VTF region was compared byte for byte with the editor output. The earlier in-game pixel measurements above apply only to Pixel mode.
 
 ## Build and test
 
@@ -71,5 +77,4 @@ The optional integration test expects a locally installed complete 62-script cro
 cargo test --release --locked detected_pack_round_trip -- --ignored --nocapture
 ```
 
-To start directly in the scoped preview, run `Reticle-0.2.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
-
+To start directly in the scoped preview, run `Reticle-0.2.1.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
