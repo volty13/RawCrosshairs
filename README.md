@@ -1,97 +1,144 @@
-# Reticle 0.4.0
+# RawCrosshairs 0.5.0
 
-A portable Windows x64 editor for Team Fortress 2 weapon crosshairs, written in Rust. Run **Reticle-0.4.0.exe** directly. The program opens offline and scans the Steam libraries on this PC. Opening the editor and changing a preview leave your game files alone.
+RawCrosshairs (formerly Reticle) is a standalone Windows x64 editor for Team Fortress 2 weapon crosshairs, written in Rust. Run **RawCrosshairs-0.5.0.exe** directly. It scans your Steam libraries and reads existing crosshair packs from `tf/custom`. You can preview, queue and export designs offline. **Install / Update** writes the queued changes to TF2.
 
-## Crosshair library
+## Try a green Crosshair 7 on Scout
 
-**Browse** opens a searchable grid. Pick a thumbnail or type a name and press Enter. Search ignores spaces, underscores and capitalization. **All** combines the other collections. A matching installed asset and built-in asset can share a thumbnail.
+1. Choose **Scout → Scattergun**. Select a class across the top and a weapon below the scene. The editor remembers the last weapon you opened for each class during this session.
+2. Click **Browse** or press **Ctrl+F**, type `crosshair 7` and press **Enter**. You can also import your own transparent PNG or static VTF.
+3. Set **Scale** to **46**, leave **Scaling** on **Baked** and choose **Auto**. Click the green swatch or pick **Override** and enter `00FF00`. Hold **Space** to compare the original color.
+4. Press **F** to judge the size in fullscreen. You can keep editing in the upper-right panel. Press **H** to hide or restore the panel.
+5. Leave every slot unchecked and click **Apply to Scattergun**. This queues one weapon group. Open **Review & install** to check it, then follow [Install and set up TF2](#install-and-set-up-tf2).
 
-- **TF2 stock** shows six weapon designs from the selected game's `tf2_textures_dir.vpk`. Each unassigned weapon starts with its own design at scale 32. **Stock** previews the weapon's original design. **Reset** returns to the current assignment. Use **Apply** to queue the preview.
-- To size unassigned weapons together, open **TF2 setup → Stock scale**, set a value from 8 to 96 and click **Queue for unassigned weapons**. Each weapon keeps its own shape. The queue skips existing custom scripts, assignments and pending crosshair edits. Review the list before installing. Unchanged weapons continue using the game files.
-- **Defaults** includes 193 editable images, three movement-reactive crosshairs and **None**. The built-in library is available offline even without a game folder. In that case the editor opens a sample because the game's weapon artwork is unavailable.
-- **Installed** shows the sprites found in the selected custom packs. **Imported** contains images opened in this session and copies of individual reactive frames.
+To make a standalone VTF instead, click **Export** at any point and choose a destination. The editor creates a new folder containing the VTF and matching VMT under `materials/vgui/replay/thumbnails`, a `preview.png`, a `crosshair-block.txt` snippet and placement notes. Keep the material files together. The snippet goes inside a complete weapon script.
 
-**None** intentionally hides a crosshair. The three reactive entries are `crossanim_basic`, `crossanim_basicOL` and `crossanim_grad`. Use the frame slider to inspect their artwork. TF2 controls the live movement effect. Apply and Export keep the original VTF and its material proxies. Choose **Edit this frame as a still** to make an independent image with scale and color controls.
+## Find TF2 and your installed crosshairs
 
-## Baking and TF2 scaling
+- Click the **gear** beside the theme button in the upper-right corner to open **TF2 setup**. It shows the detected game folder, loaded script count, saved scale and RGB, and scan warnings. If detection fails, the gear shows a **Locate TF2** tooltip. Click the gear, then **Choose TF2 folder**. Select `Team Fortress 2` or its `tf` subfolder. Choosing a folder keeps imported artwork, drafts and queued crosshairs. Resolve queued explosion edits before switching games.
+- **Review loadout** shows the current assignments when nothing is queued. Click a weapon name or its crosshair to edit it. Hover a weapon in the main window to see its script filename and any other items sharing that script.
+- **Rescan** reloads external changes. Install or discard queued edits before rescanning or restoring a backup.
+- The class tabs use TF2's bundled leaderboard icons, available offline. Weapon rows show a thumbnail of the crosshair when space allows. The thumbnail follows the draft, queued or installed design. The interface icons work without a TF2 installation.
+- The moon or sun button switches between the default light theme and dark theme. The controls use Phosphor icons. The app icon comes from `defaults/crosshair7.vtf`.
 
-Baking is enabled by default. Reticle calculates the final pixels using the selected filter before writing the texture. Check **Disable baking** to keep the static artwork at its original resolution and let TF2's material shader scale it. The preview follows the texture's point or linear sampling, including the HUD's subpixel offsets. The upscaling filters and canvas controls are hidden in this mode. You can still change size and color.
+## Browse the library
 
-The setting follows **Apply** for a weapon, a class or the selected slots. Both methods can coexist in one pack. Keep the matching VMT with each VTF. The script sets the display region and a material transform controls how TF2 samples the original pixels. Transparent padding allows power-of-two VTF dimensions. The native option supports source images up to 2048 px per side, with the displayed region capped at 768 px. The five oversized built-in images use centered crops of empty outer margins.
+Click the current design or **Browse**. Search ignores case, spacing and punctuation. Exact matches come first, so typing `crosshair 7` finds `crosshair7` before `smallcrosshair7`. Press **Enter** to preview the first match, or click a thumbnail. The search stays active when you change collections.
 
-For either method, set TF2's global scale to **32** after installation. A different global scale multiplies the size of every crosshair, including stock and previously installed assets.
-
-## Edit a loadout
-
-1. Open **TF2 setup** to check the detected folder, saved scale, color, and any scan warnings. Use **Choose TF2 folder** to point to Team Fortress 2 or its tf folder. **Rescan** loads changes made outside Reticle.
-2. Choose a class across the top and a weapon under the preview. In fullscreen, both selectors are in the upper-right panel. Hover a weapon to see other items that share its TF2 script.
-3. Pick a thumbnail, choose an image from the menu, use the arrows or import a transparent PNG or static VTF. Drag and drop works too. Adjust scale, filter and color. **Fine tuning** contains the canvas size. **Reset** reloads the current assignment.
-4. Choose the targets below **Apply crosshair**. You can check multiple slots. The Apply button names the target and shows the group count for slot edits.
-
-| Selection | What Apply does |
+| Collection | Contents |
 | --- | --- |
-| No slots checked | Queues the current weapon only |
-| Only Scout + Primaries | Queues Scout’s four primary groups |
-| Only Scout + Primaries + Secondaries | Queues Scout’s eight primary and secondary groups |
-| Primaries, with Only Scout unchecked | Queues 24 primary groups across all nine classes |
-| Only Scout + All slots | Queues all 12 Scout groups |
-| All slots, with the class restriction unchecked | Queues all 62 weapon scripts |
+| **All** | All available designs. An installed asset and matching built-in asset can share one thumbnail. |
+| **Favorites** | Click a star in the grid or beside the current design to add or remove a favorite. |
+| **Recent** | Up to 12 recently selected designs, newest first. |
+| **Defaults** | 193 editable images, three movement-reactive crosshairs and **None**, available offline. |
+| **TF2 stock** | Six weapon designs read from `materials/sprites/crosshairs.vtf` in the game's `tf2_textures_dir.vpk`. |
+| **Installed** | Sprites found in the selected game's custom packs. |
+| **Imported** | PNGs, VTFs and still copies of reactive frames opened in this session. |
 
-The class checkbox follows the selected class. **Clear** unchecks the slots. **Misc** covers building and sapper placement. TF2 shares some scripts across classes, including throwables, the Half-Zatoichi and building placement. Hover Apply or check the class labels in review to see those connections.
+When space allows, the editor shows a row of shortcuts starting with favorites and recent designs. It saves the theme and display names of favorites and recent designs in `%LOCALAPPDATA%\RawCrosshairs\preferences.txt`. This file contains no imported image data or paths. Reopen an imported image to use it in another session.
 
-5. Click **Apply** to queue the preview before switching weapons. A mint dot marks a queued script. **Undo** reverses the last assignment or effect change. Switching weapons without applying discards the preview. You can use **Export** at any time for a standalone folder containing a VTF, VMT, cropped PNG, crosshair script block and placement notes.
-6. Close TF2 and open **Review & install**. Check the list, remove individual entries or discard everything. By default only queued scripts change. If your saved scale differs from 32, switching TF2 to 32 can resize unbaked crosshairs. The optional **Also bake other crosshairs** checkbox preserves the current scale on other recognized scripts. Review shows the additional file count.
-7. Click **Install / Update**. For weapon crosshairs, copy the settings from **TF2 setup**, launch TF2 and paste them into the console. Record your old values first. Global settings affect every weapon.
+**Stock** previews the selected weapon's original TF2 design at scale 32. The reset arrow restores its queued edit, installed assignment or original stock design. Without game artwork the editor uses a sample. To resize stock designs together, open **TF2 setup → Stock crosshairs**, set the scale from 8 to 96 and click **Queue for unassigned weapons**. Each weapon keeps its own shape. This skips existing custom scripts, assignments, drafts and queued crosshair edits.
+
+**None** hides a crosshair. Search for `reactive` to find `crossanim_basic`, `crossanim_basicOL` and `crossanim_grad`. Use the frame slider to inspect their artwork. TF2 controls the live movement effect. Apply and Export keep the original VTF and its material proxies. Choose **Edit this frame as a still** to make an independent image with scale and color controls.
+
+## Drafts, assignments and shared weapons
+
+A **Draft** has an amber dot. Switch weapons freely and return to pick up where you left off. **Apply** or **Ctrl+Enter** queues the preview for the selected weapons. A green check marks a queued group. If you change a queued design again, the new preview becomes a draft. Apply it again to replace the queued version. **Undo** or **Ctrl+Z** reverses the last queue change. Drafts and the queue last only for this session. The editor asks before closing with unsaved edits.
+
+Under **Apply to**, choose any combination of slots. The button names the target and shows the group count for bulk edits. Slot choices **clear after Apply and when switching weapons**. The **Only** checkbox follows the selected class and affects checked slots. **Clear** unchecks the slots immediately.
+
+| Selection | What Apply queues |
+| --- | --- |
+| No slots checked, with either class setting | Current weapon only |
+| Only Scout + Primaries | Four Scout primary groups |
+| Only Scout + Primaries + Secondaries | Eight Scout primary and secondary groups |
+| Primaries, with Only Scout unchecked | 24 primary groups across all nine classes |
+| Only Scout + All slots | All 12 Scout groups |
+| All slots, with the class restriction unchecked | All 62 weapon scripts |
+
+**Misc** covers building and sapper placement. TF2 shares some scripts across classes, including throwables, the Half-Zatoichi and building placement. Hover Apply or check the class labels in review to see the affected groups.
+
+## Install and set up TF2
+
+1. Close TF2. Open **Review & install** and check **Queued**. Each row represents one script, even when it includes both a crosshair and an explosion edit. Review lists source packs, overlapping scripts and how many scripts need built-in templates. **Remove** clears that group's queued changes. **Discard all** clears the queue. Both actions keep newer, unapplied drafts.
+2. If the saved global scale differs from 32, switching TF2 to 32 can resize other crosshairs. When available, select **Also keep other crosshairs at their current size** to include other recognized designs. Review lists the extra scripts under **Keep current size**. This option starts off.
+3. Click **Install / Update**. The editor writes `tf/custom/crosshairs`, then reloads the pack. Check [Files and recovery](#files-and-recovery) if another pack uses the same scripts or the destination is protected.
+4. For a crosshair install, choose **Copy console settings** on the success screen or in **TF2 setup**. Start TF2, record your old values and paste the following command into its console. The editor leaves your config unchanged.
 
 ```text
 cl_crosshair_file ""; cl_crosshair_scale 32; cl_crosshair_red 255; cl_crosshair_green 255; cl_crosshair_blue 255; crosshair 1
 ```
 
-**Why 32?** Reticle stores the selected size in each weapon’s assets. Applying the same enlargement in TF2 a second time would enlarge it again. The empty global file lets weapon assignments show. White global RGB preserves the baked color. To make one white crosshair green, choose **Override** and the green swatch, then leave the game RGB white.
+**Why 32 and white?** Each weapon's assets already specify its intended size. A larger global scale enlarges it again. The empty global file lets weapon assignments show. White RGB preserves the chosen colors, so the green Scattergun can coexist with white crosshairs on other weapons. These console settings affect every weapon.
 
-## Explosion effects
+## Shortcuts
 
-Open **Additional settings**, select all supported weapons or a single group, choose one preset and click **Queue effect**. Review and install as above. Available groups are Rocket Launcher, Air Strike, Direct Hit, Grenade Launcher, Loose Cannon and Stickybomb Launcher. Reticle reports unavailable scripts and existing mixed effects.
+Use these in the editor with text fields and dialogs closed unless indicated.
 
-The same preset covers terrain, player or midair blasts and water. **TF2 default** restores the three individual stock particles. The duck preset uses separate red and blue particle names. The other choices are red or blue electric shock, muzzle flash, Pyro pool, Spy sapper and MvM shield impact. Explosion sounds stay intact. An explosion-only install leaves the crosshair block unchanged and needs no console settings.
-
-The installed particle archive contained the eight referenced custom particle IDs. The six script edits were installed, reloaded and checked in a temporary pack. Their appearance in a live match has not been tested. The editor uses [Venom’s workflow](https://github.com/hbivnm/Venom-Crosshairs/blob/master/VenomCrosshairs/FormMain.cs#L229-L311) and [particle choices](https://github.com/hbivnm/Venom-Crosshairs/blob/master/VenomCrosshairs/FormMain.cs#L1089-L1159) as references. [TF2’s explosion code](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/client/tf/tf_fx_explosions.cpp#L43-L128) determines the active particle.
+| Key | Action |
+| --- | --- |
+| **Ctrl+F** | Open the library with search focused |
+| **Ctrl+O** | Import a PNG or VTF. You can also drop a file on the editor. |
+| **Ctrl+Enter** | Apply the current preview to the selected targets |
+| **Ctrl+Z** | Undo the last queue change |
+| **1–9** | Switch classes in tab order, from Scout to Spy |
+| **F** or **F11** | Toggle fullscreen. Double-clicking the windowed scene also enters fullscreen. |
+| **H** | Hide or restore the fullscreen controls |
+| **Mouse wheel** | Adjust scale over the unobstructed fullscreen scene for static artwork |
+| **Space** | Hold to compare the original color at the same size |
+| **Esc** | Close a dialog or leave fullscreen |
 
 ## Fullscreen preview
 
-- **F** or **F11** toggles fullscreen. Double-clicking the windowed scene also enters fullscreen. **Esc** closes a dialog or leaves fullscreen.
-- **H** hides or restores the upper-right controls. The crosshair stays at the display center. Scroll over the unobstructed scene to change scale. Hold **Space** to compare the original color at the same size.
-- **Scene** offers Sunshine and Snakewater mid, Scout and Soldier at three distances, a distant scoped headshot, and a high rocket jump. Choose **Open image** to try your own screenshot. **Show scope rim** controls the optional rim and peripheral guide lines on the zoomed scene.
-- The ten 2560 × 1440 backgrounds were captured in a local TF2 session on cp_sunshine and cp_snakewater_final1, using the mastercomfig Ultra profile, base FOV 90, HUD off and a grounded player viewpoint. Local bots were positioned for the shots. The Soldier jump used an assisted launch. The Sniper was actually scoped at FOV 20, about 1,265 game units from the target. Reticle draws the optional rim separately because hiding the match HUD also hides the in-game scope overlay.
-- At fullscreen the crosshair uses physical display pixels. Match the game and desktop resolution to judge size. Backgrounds retain their aspect ratio with bars when needed. The windowed 1× view keeps the crosshair at native size while fitting the background into a smaller area. 4× and 8× magnify just the crosshair.
+The fullscreen panel keeps the class, weapon, scene, crosshair, effect and installation controls in the upper-right corner. Scroll inside the panel to reach the remaining controls. The crosshair stays at the display center and uses physical pixels. Match the desktop and game resolutions to judge size. Fullscreen backgrounds keep their aspect ratio with bars when needed. The windowed view center-crops the bundled scenes. **1×** keeps the crosshair at native size, while **4×** and **8×** magnify just the crosshair.
+
+**Scene** offers Sunshine and Snakewater mid, Scout and Soldier at three distances, a distant scoped headshot and a high rocket jump. Choose **Dark**, **Light** or **Open image** to try a plain background or your own screenshot. **Show scope rim** controls the optional rim and peripheral guide lines on the zoomed scene.
+
+The ten 2560 × 1440 backgrounds were captured in a local TF2 session on cp_sunshine and cp_snakewater_final1, using the mastercomfig Ultra profile, base FOV 90, HUD off and a grounded player viewpoint. Local bots were positioned for the shots. The Soldier jump used an assisted launch. The Sniper was scoped at FOV 20, about 1,265 game units from the target. RawCrosshairs draws the optional rim separately because hiding the match HUD also hides the in-game scope overlay.
+
+## Baking and TF2 scaling
+
+**Baked** calculates the final pixels using the selected filter before writing the texture. **TF2 native** keeps the static artwork at its original resolution and lets TF2's material shader scale it. The preview follows the texture's nearest or linear sampling, including the HUD's subpixel offsets. The upscaling filters and canvas controls are hidden in this mode. You can still change size and color.
+
+Both methods can coexist in one pack. Keep TF2's global scale at **32** with either method. The script sets the display region and a material transform controls how TF2 samples native artwork. Transparent padding allows power-of-two VTF dimensions. Native scaling supports sources up to 2048 px per side, with the displayed region capped at 768 px. The five oversized built-in images use centered crops of empty outer margins.
 
 ## Artwork and size
 
-At scale 32, the canvas determines the reference size. For an imported image the initial value is the longer side, limited to 8–256 px. The final square region is the canvas multiplied by the chosen scale and divided by 32, rounded to the closest pixel and limited to 1–768 px. A 64 px canvas at scale 46 gives a 92 px region inside a 128 px VTF. **Visible** counts the bounding box of nontransparent pixels.
+For baked artwork, **Fine tuning → Canvas at scale 32** sets the reference size. For an imported image the initial value is the longer side, limited to 8–256 px. The final square region is the canvas multiplied by the chosen scale and divided by 32, rounded to the closest pixel and limited to 1–768 px. A 64 px canvas at scale 46 gives a 92 px region inside a 128 px VTF. **Visible size** measures the bounding box of nontransparent pixels.
 
 **Auto** examines the cropped artwork and target size. It uses Pixel for hard-edged crosses, including split, dotted, outlined or unequal arms, and point-sampled VTFs. When reducing a sprite, it checks whether nearest-neighbor sampling would erase strokes, gaps or parts of an outline. It switches to area coverage through Crisp if needed. Curved artwork normally uses Crisp. The editor displays the active choice. Auto preserves visible pixels at all 89 integer scales from 8 to 96 on the six tested VTFs. No method can reconstruct all detail at very small sizes.
 
 At scale 46, Pixel keeps the white strokes of the tested smallcrosshair7, smallcrosshair7OL and sniper assets two pixels wide. The curved default_edit_new_outline retains its Crisp rendering. Choose a manual filter for a different look. Manual Pixel may lose thin strokes at small scales. Queued and saved edits retain Auto or the explicit filter. Versions before 0.3.0 recorded a fixed filter. Click Auto to enable it for an older assignment.
 
-**Crisp** smooths edges at the target size. When enlarging a matching pair of outlined, circular brackets, Reticle fits the original silhouette and white stroke separately. It draws their curves using 64 subpixel samples per edge pixel. The center mark and other artwork use alpha-aware cubic interpolation with bounds to suppress halos. At native size the visible source pixels are preserved. Reductions average the area covered by each output pixel.
+**Crisp** smooths edges at the target size. When enlarging a matching pair of outlined, circular brackets, RawCrosshairs fits the original silhouette and white stroke separately. It draws their curves using 64 subpixel samples per edge pixel. The center mark and other artwork use alpha-aware cubic interpolation with bounds to suppress halos. At native size the visible source pixels are preserved. Reductions average the area covered by each output pixel.
 
 **Smooth** uses bilinear interpolation for enlargement and area averaging for reduction. **Pixel** is the former Sharp mode and uses nearest-neighbor sampling. Each mode starts from the original artwork. The 4× and 8× views magnify actual output pixels so you can inspect the edges. Judge normal appearance at 1× or in fullscreen.
 
-**Original** keeps the original colors. **Override** changes only RGB, keeping the center, size, filter, opacity, edge shading and black outlines. A swatch turns on Override. Every adjustment starts from the original sampled texture so repeated edits cannot accumulate blur. The brightest RGB channel at each pixel determines the strength of the new color. Older saved tints may look a little brighter on colored source artwork. Hold **Space** to compare with the original.
+**Original** keeps the original colors. **Override** changes only RGB, keeping the center, size, filter, opacity, edge shading and black outlines. A swatch turns on Override. Choose **+** for a custom color, enter a six-digit hex code with or without `#`, or adjust red, green and blue individually from 0 to 255. Every adjustment starts from the original sampled texture so repeated edits cannot accumulate blur. The brightest RGB channel at each pixel determines the strength of the new color. Older saved tints may look a little brighter on colored source artwork. Hold **Space** to compare with the original.
 
-**Fine tuning → Fill dark outlines too** is a separate, optional solid fill. It can make the strokes look thicker. Old Solid assignments still open with this option on. Use **Restore outlines** to switch back to regular Override. Contrast against a background may affect apparent thickness even with identical coverage.
+**Fine tuning → Fill dark outlines too** is a separate, optional solid fill. It can make the strokes look thicker. Old Solid assignments still open with this option on. Clear the checkbox to switch back to regular Override. Contrast against a background may affect apparent thickness even with identical coverage.
+
+## Explosion effects
+
+Open **Explosion effects** (**Effects** in compact windows and fullscreen), select all supported weapons or a single group, choose one preset and click **Queue effect**. Review and install as above. Available groups are Rocket Launcher, Air Strike, Direct Hit, Grenade Launcher, Loose Cannon and Stickybomb Launcher. RawCrosshairs reports unavailable scripts and existing mixed effects.
+
+The same preset covers terrain, player or midair blasts and water. **TF2 default** restores the three individual stock particles. The duck preset uses separate red and blue particle names. The other choices are red or blue electric shock, muzzle flash, Pyro pool, Spy sapper and MvM shield impact. Explosion sounds stay intact. An explosion-only install leaves the crosshair block unchanged and needs no console settings.
+
+The installed particle archive contained the eight referenced custom particle IDs. The six script edits were installed, reloaded and checked in a temporary pack. Their appearance in a live match has not been tested. The editor uses [Venom’s workflow](https://github.com/hbivnm/Venom-Crosshairs/blob/master/VenomCrosshairs/FormMain.cs#L229-L311) and [particle choices](https://github.com/hbivnm/Venom-Crosshairs/blob/master/VenomCrosshairs/FormMain.cs#L1089-L1159) as references. [TF2’s explosion code](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/client/tf/tf_fx_explosions.cpp#L43-L128) determines the active particle.
 
 ## Files and recovery
 
-- Reticle reads loose custom packs and supported VPKs. It looks for complete tf_weapon_*.txt scripts, VMT references and static VTFs. For a first installation, Reticle completes built-in templates for the weapons being edited. Existing valid scripts take priority. Review shows how many templates will be used. Some HUDs, game modes, server restrictions or other packs can override or hide a crosshair.
-- Imports are limited to 32 MB, PNG up to 4096 px per side and supported flat, single-frame VTF 7.0–7.5 up to 2048 px. General animated imports, HUD fonts and arbitrary material proxies are unsupported.
-- Installation writes a separate **tf/custom/crosshairs** pack and keeps earlier versions under **tf/Reticle-backups**. Reticle patches the normal crosshair block, the three explosion particle fields, or both in copies of the selected weapon scripts. Existing third-party packs stay in place. Edits to those packs may be hidden by the active override.
-- The originals directory inside the installed pack stores lossless artwork and settings. Reticle checks that they still reproduce the installed texture before reopening an edit. If the record is missing or the texture changed, Reticle reads the installed pixels instead.
-- Close TF2 and use **TF2 setup → Undo last install** to restore the previous Reticle version. Repeat to remove the first override and expose the original packs. Restore your earlier console values separately. Reticle never edits your cfg. It reads direct assignments in config.cfg, autoexec.cfg and overrides/autoexec.cfg. It does not execute binds, aliases or nested configs.
-- A managed `!Reticle` pack migrates to `crosshairs` on the next explicit installation. Undo can reverse the migration. A pre-existing `crosshairs` folder without Reticle’s ownership marker is protected. Review warns if another pack contains the same weapon scripts, because TF2 can give earlier packs priority.
-- Keep personal files out of `crosshairs`. The installer refuses unmanaged folders, links and unexpected files. It recognizes the sound cache created automatically by TF2.
+- RawCrosshairs reads loose custom packs and supported VPKs. It looks for complete `tf_weapon_*.txt` scripts, VMT references and static VTFs. Existing valid scripts take priority. For a first installation, the editor completes built-in templates for the weapons being edited.
+- Imports are limited to 32 MB, PNGs up to 4096 px per side and supported flat, single-frame VTF 7.0–7.5 files up to 2048 px. General animated imports, HUD fonts and arbitrary material proxies are unsupported.
+- Installation writes a separate `tf/custom/crosshairs` pack and keeps earlier versions under `tf/Reticle-backups`. It patches the normal crosshair block, the three explosion particle fields, or both in copies of the selected weapon scripts. Existing third-party packs stay in place. If changes are missing in TF2, check for overlapping scripts in packs loaded earlier. Some HUDs, game modes and server restrictions can override or hide a crosshair.
+- The rename to RawCrosshairs preserves the existing `rt_` material names, `.reticle` artwork records and `.reticle-owner` ownership marker. The `originals` directory in the pack stores lossless artwork and settings. The editor verifies that they reproduce the installed texture before reopening an edit. If the record is missing or the texture changed, it reads the installed pixels instead.
+- An older managed `!Reticle` pack migrates to `crosshairs` on the next explicit installation. Undo can reverse this migration. An unrelated `crosshairs` folder is protected. Back it up and move it outside `tf/custom` before installing. Keep personal files out of the managed pack. The installer refuses unmanaged folders, links and unexpected files. It recognizes the sound cache created automatically by TF2.
+- To restore a previous pack, close TF2 and click **TF2 setup → Undo last install**. Repeat to remove the first override and expose the original packs. Restore your earlier console values separately. RawCrosshairs reads direct assignments in `config.cfg`, `autoexec.cfg` and `overrides/autoexec.cfg`. It never executes binds, aliases or nested configs.
 
-## Scale check
+## Earlier in-game and export checks
+
+The comparisons below are from earlier Reticle builds. They cover the specific artwork, game settings and resolutions listed in each section.
+
+### Scale check
 
 Compared the actual fullscreen editor render with uncompressed in-game captures from an isolated profile at 2560 × 1440. The sample was a 64 px outlined crosshair using Pixel (formerly Sharp), tinted green. A different weapon script supplied each baked size. The game used scale 32.
 
@@ -142,7 +189,7 @@ See [asset credits and sources](CREDITS.md) for the bundled resources, local gam
 
 ## Build and test
 
-Use current stable Rust on Windows with the MSVC C++ build tools. Run these commands in the extracted source directory.
+Use current stable Rust on Windows with the MSVC C++ build tools and Windows SDK. The built executable is `target/release/rawcrosshairs.exe`. Run these commands in the extracted source directory.
 
 ```text
 cargo build --release --locked
@@ -150,10 +197,10 @@ cargo test --release --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-The three optional integration tests read a complete 62-script crosshair pack from the detected game or the `tf` directory specified in `RETICLE_TEST_TF`. Installation tests use temporary directories. The color check also expects the six named source textures listed in src/color_tests.rs.
+The optional integration tests read a complete 62-script crosshair pack from the detected game or the `tf` directory specified in `RETICLE_TEST_TF`. Installation tests use temporary directories. The color check also expects the six named source textures listed in src/color_tests.rs.
 
 ```text
 cargo test --release --locked -- --ignored --nocapture
 ```
 
-To start directly in the scoped preview, run `Reticle-0.4.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
+To start directly in the scoped preview, run `RawCrosshairs-0.5.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.

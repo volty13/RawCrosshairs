@@ -42,6 +42,16 @@ fn crop_large(rgba: &[u8]) -> (Vec<u8>, u32) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=icons/crosshair7.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        winresource::WindowsResource::new()
+            .set_icon("icons/crosshair7.ico")
+            .set("ProductName", "RawCrosshairs")
+            .set("FileDescription", "RawCrosshairs")
+            .set("InternalName", "RawCrosshairs")
+            .set("OriginalFilename", "RawCrosshairs.exe")
+            .compile()?;
+    }
     println!("cargo:rerun-if-changed=defaults");
     println!("cargo:rerun-if-changed=src/decode.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));

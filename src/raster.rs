@@ -404,6 +404,7 @@ fn extend_edges(dst: &mut [u8], stride: usize, base: usize, region: usize) {
 
 /// A split cross with a central dot. Coordinates are distances in pixel
 /// pairs mirrored around the four center pixels of the even-sized canvas.
+#[cfg(test)]
 pub fn example() -> (Vec<u8>, u32, u32) {
     let mut rgba = vec![0; 64 * 64 * 4];
     for y in 0usize..64 {

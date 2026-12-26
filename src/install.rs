@@ -1,4 +1,4 @@
-//! A private, reversible override pack. Reticle never edits other packs.
+//! A private, reversible override pack. RawCrosshairs never edits other packs.
 //! Previous generations live beside custom, outside TF2's wildcard search.
 use std::{
     collections::BTreeMap,
@@ -79,7 +79,7 @@ fn inspect(root: &Path, rel: &str, paths: &mut Vec<String>) -> io::Result<()> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| fail("Unexpected filename in the Reticle pack"))?;
+            .map_err(|_| fail("Unexpected filename in the RawCrosshairs pack"))?;
         let key = if rel.is_empty() {
             name
         } else {
@@ -97,7 +97,7 @@ fn inspect(root: &Path, rel: &str, paths: &mut Vec<String>) -> io::Result<()> {
             paths.push(key);
         } else if !m.is_file() || key != MARKER {
             return Err(fail(format!(
-                "Unexpected item in the Reticle pack. Move it out first: {key}"
+                "Unexpected item in the RawCrosshairs pack. Move it out first: {key}"
             )));
         }
     }
@@ -109,7 +109,7 @@ fn owner(root: &Path) -> io::Result<u128> {
     let marker = root.join(MARKER);
     let err = || {
         fail(format!(
-            "{} is not a managed Reticle pack. Nothing was replaced.",
+            "{} is not a managed RawCrosshairs pack. Nothing was replaced.",
             root.display()
         ))
     };
@@ -180,7 +180,7 @@ impl Workspace {
             .write(true)
             .open(lock_path)?;
         lock.try_lock()
-            .map_err(|_| fail("Another Reticle update is in progress."))?;
+            .map_err(|_| fail("Another RawCrosshairs update is in progress."))?;
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(fail_clock)?
@@ -328,7 +328,9 @@ fn undo(tf: &Path) -> io::Result<String> {
     let retired = ws.history.join(format!("undone-{}", ws.id));
     if previous == 0 {
         move_new(current, &retired)?;
-        return Ok("Reticle overrides removed. Restart TF2 to use your original packs.".into());
+        return Ok(
+            "RawCrosshairs overrides removed. Restart TF2 to use your original packs.".into(),
+        );
     }
     let migration = ws.migration_archive(previous);
     let (backup, destination) = if current == &ws.live && metadata(&migration)?.is_some() {
@@ -343,7 +345,7 @@ fn undo(tf: &Path) -> io::Result<String> {
     };
     generation(&backup)?;
     Workspace::swap(&backup, destination, Some((current, &retired)))?;
-    Ok("Previous Reticle pack restored. Restart TF2 to load it.".into())
+    Ok("Previous RawCrosshairs pack restored. Restart TF2 to load it.".into())
 }
 
 pub fn restore(tf: &Path) -> Result<String, String> {

@@ -1,8 +1,41 @@
 use super::*;
 use crate::defaults::Kind;
+use crate::icons::{icon, Icon};
 
-const TILE: f32 = 96.;
-const GAP: f32 = 8.;
+const TILE: f32 = 100.;
+const GAP: f32 = 10.;
+const ART: f32 = 74.;
+const COLLECTIONS: [(usize, &str); 7] = [
+    (0, "All"),
+    (5, "Favorites"),
+    (6, "Recent"),
+    (1, "Defaults"),
+    (4, "TF2 stock"),
+    (2, "Installed"),
+    (3, "Imported"),
+];
+
+fn tile_id(id: usize) -> Id {
+    Id::new(("gallery_crosshair", id))
+}
+
+fn close_icon(ui: &Ui, response: Response, description: &str) -> bool {
+    let active = response.hovered() || response.has_focus();
+    if active {
+        ui.painter().rect_filled(response.rect, 7, tinted(ui));
+    }
+    icon(
+        ui.painter(),
+        response.rect.center(),
+        18.,
+        Icon::Close,
+        if active { accent(ui) } else { muted(ui) },
+    );
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(description)
+        .clicked()
+}
 
 fn normalized(value: &str) -> String {
     value
@@ -39,51 +72,82 @@ fn matches(library: &[Source], ids: &[usize], query: &str) -> Vec<usize> {
 }
 
 impl Studio {
-    fn gallery_tile(&self, ui: &mut Ui, id: usize, width: f32) -> bool {
+    fn gallery_tile(&mut self, ui: &mut Ui, id: usize, width: f32) -> bool {
         let src = &self.loadout.scan.library[id];
         let selected = id == self.id;
-        let (r, response) = ui.allocate_exact_size(vec2(width, TILE), Sense::click());
-        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        let starred = self.prefs.favorites.contains(&src.title);
+        let (_, r) = ui.allocate_space(vec2(width, TILE));
+        let key = tile_id(id);
+        let response = ui
+            .interact(r, key, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let swatch = Rect::from_min_size(r.min, vec2(width, ART));
+        let star_pos = swatch.right_top() + vec2(-16., 16.);
+        let star = ui
+            .interact(
+                Rect::from_center_size(star_pos, Vec2::splat(30.)),
+                key.with("star"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(if starred {
+                "Remove from favorites"
+            } else {
+                "Add to favorites"
+            });
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         let hover = response.hovered() || response.has_focus();
-        let fill = match (selected, hover) {
-            (true, _) => Color32::from_rgb(39, 67, 59),
-            (_, true) => LINE,
-            _ => WELL,
-        };
-        p.rect_filled(r, 7, fill);
-        if selected || hover {
+        // Keep white artwork readable in either theme. Labels use the dialog surface.
+        p.rect_filled(swatch, 9, WELL);
+        if hover || selected {
             p.rect_stroke(
-                r,
-                7,
-                Stroke::new(1.5_f32, if selected { ACCENT } else { MUTED }),
+                swatch,
+                9,
+                Stroke::new(if selected { 2.5 } else { 1.5_f32 }, accent(ui)),
                 StrokeKind::Inside,
             );
         }
         if selected {
-            let a = r.right_top() + vec2(-13., 13.);
-            p.circle_filled(a, 7., ACCENT);
-            p.line_segment(
-                [a + vec2(-3.5, 0.), a + vec2(-1., 2.5)],
-                Stroke::new(1.6_f32, BG),
-            );
-            p.line_segment(
-                [a + vec2(-1., 2.5), a + vec2(3.5, -2.5)],
-                Stroke::new(1.6_f32, BG),
+            let a = swatch.left_top() + vec2(16., 16.);
+            p.circle_filled(a, 9., Color32::from_rgb(210, 230, 255));
+            icon(&p, a, 14., Icon::Check, WELL);
+        }
+        let star_hover = star.hovered() || star.has_focus();
+        if starred || star_hover {
+            p.circle_filled(
+                star_pos,
+                11.,
+                if starred {
+                    Color32::from_rgb(255, 215, 132)
+                } else {
+                    Color32::from_white_alpha(34)
+                },
             );
         }
-        let center = r.center_top() + vec2(0., 35.);
+        icon(
+            &p,
+            star_pos,
+            16.,
+            Icon::Star,
+            if starred {
+                WELL
+            } else if star_hover {
+                Color32::WHITE
+            } else {
+                Color32::from_white_alpha(138)
+            },
+        );
+        let center = swatch.center();
+        let caption = Color32::from_rgb(198, 211, 227);
         let detail = match src.kind {
             Kind::Hidden => {
-                let stroke = Stroke::new(1.6_f32, MUTED);
-                p.circle_stroke(center - vec2(0., 5.), 10., stroke);
-                p.line_segment([center + vec2(-7., 2.), center + vec2(7., -12.)], stroke);
+                icon(&p, center - vec2(0., 5.), 23., Icon::EyeSlash, caption);
                 p.text(
                     center + vec2(0., 15.),
                     Align2::CENTER_CENTER,
                     "Hidden",
                     FontId::proportional(12.),
-                    MUTED,
+                    caption,
                 );
                 "Hides the crosshair".to_string()
             }
@@ -106,7 +170,7 @@ impl Studio {
                         Align2::CENTER_CENTER,
                         "Reactive",
                         FontId::proportional(12.),
-                        ACCENT,
+                        caption,
                     );
                 }
                 format!(
@@ -117,18 +181,26 @@ impl Studio {
                 )
             }
         };
-        let color = if selected { ACCENT } else { TEXT };
+        let color = if selected || hover {
+            accent(ui)
+        } else {
+            ink(ui)
+        };
         let mut job = text::LayoutJob::simple_singleline(
             src.title.trim_start_matches("TF2 · ").to_owned(),
             FontId::proportional(13.),
             color,
         );
-        job.wrap.max_width = width - 14.;
+        job.wrap.max_width = width - 4.;
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         let name = p.layout_job(job);
-        let pos = r.center_bottom() - vec2(name.size().x / 2., 17. + name.size().y / 2.);
+        let pos = r.center_bottom() - vec2(name.size().x / 2., 12. + name.size().y / 2.);
         p.galley(pos, name, color);
+        if star.clicked() {
+            self.toggle_star(id);
+            return false;
+        }
         response
             .on_hover_text(format!("{}\n{detail}", src.title))
             .clicked()
@@ -141,15 +213,10 @@ impl Studio {
             return;
         }
         self.complete_thumbs(ctx);
-        self.collection = self.collection.min(4);
-        let groups = [0, 1, 2, 3, 4].map(|i| self.loadout.ids(i));
-        let titles = ["All", "Defaults", "Installed", "Imported", "TF2 stock"];
-        let captions =
-            [0_usize, 1, 2, 3, 4].map(|i| format!("{}    {}", titles[i], groups[i].len()));
         let screen = ctx.screen_rect();
-        let width = (screen.width() - 84.).clamp(420., 986.);
+        let width = (screen.width() - 92.).clamp(420., 986.);
         let cols = ((width - 8.) / 132.).floor() as usize;
-        let visible = ((screen.height() - 230.) / (TILE + GAP))
+        let visible = ((screen.height() - 242.) / (TILE + GAP))
             .floor()
             .clamp(1., 6.);
         let height = (TILE + GAP) * visible - GAP;
@@ -160,82 +227,80 @@ impl Studio {
         });
         let mut picked = None;
         let cancel = ctx.input(|i| i.key_pressed(Key::Escape));
-        let frame = Frame::new()
-            .fill(PANEL)
-            .inner_margin(18)
-            .corner_radius(12)
-            .stroke(Stroke::new(1_f32, LINE));
+        let frame = Frame::window(&ctx.style())
+            .inner_margin(20)
+            .corner_radius(15);
         let modal = Modal::new(key).frame(frame).show(ctx, |ui| {
             ui.set_width(width);
-            ui.set_height(height + 168.);
             ui.spacing_mut().item_spacing = Vec2::splat(GAP);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Crosshair library").size(21.).strong());
+                ui.label(title("Crosshair library", 22.).color(ink(ui)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Close   Esc").clicked() {
+                    let (_, close) = ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
+                    if close_icon(ui, close, "Close library  ·  Esc") {
                         self.gallery = false;
                     }
+                    ui.label(RichText::new("Esc").size(12.).color(muted(ui)));
                 });
             });
-            let before = self.collection;
-            tabs(
-                ui,
-                &captions.each_ref().map(String::as_str),
-                &mut self.collection,
+            let input = ui.add_sized(
+                [width, 38.],
+                TextEdit::singleline(&mut self.search)
+                    .id(focus)
+                    .hint_text("Search crosshairs by name")
+                    .margin(Margin::symmetric(38, 9))
+                    .vertical_align(Align::Center),
             );
-            let mut reset = before != self.collection;
-            let submit = ui
-                .horizontal(|ui| {
-                    let input = ui.add_sized(
-                        [width - 78., 32.],
-                        TextEdit::singleline(&mut self.search)
-                            .id(focus)
-                            .hint_text("Search by name, e.g. crosshair 7")
-                            .margin(Margin::symmetric(10, 7)),
-                    );
-                    if reset || opening {
-                        input.request_focus();
-                    }
-                    reset |= input.changed();
-                    if ui
-                        .add_enabled(
-                            !self.search.is_empty(),
-                            Button::new("Clear").min_size(vec2(70., 32.)),
-                        )
-                        .clicked()
-                    {
-                        self.search.clear();
-                        input.request_focus();
-                        reset = true;
-                    }
-                    (input.lost_focus() || input.has_focus())
-                        && !opening
-                        && ctx.input(|i| i.key_pressed(Key::Enter))
-                })
-                .inner;
+            // egui 0.31 reports the inner text area, excluding the two icon gutters.
+            icon(
+                ui.painter(),
+                input.rect.left_center() - vec2(19., 0.),
+                18.,
+                Icon::Search,
+                muted(ui),
+            );
+            let mut reset = input.changed();
+            if !self.search.is_empty() {
+                let rect = Rect::from_center_size(
+                    input.rect.right_center() + vec2(19., 0.),
+                    Vec2::splat(26.),
+                );
+                let clear = ui.interact(rect, key.with("clear"), Sense::click());
+                if close_icon(ui, clear, "Clear search") {
+                    self.search.clear();
+                    input.request_focus();
+                    reset = true;
+                }
+            }
+            let mut tab = COLLECTIONS
+                .iter()
+                .position(|&(group, _)| group == self.collection)
+                .unwrap_or(0);
+            tabs(ui, &COLLECTIONS.map(|(_, title)| title), &mut tab);
+            let group = COLLECTIONS[tab].0;
+            if opening || group != self.collection {
+                input.request_focus();
+            }
+            reset |= group != self.collection;
+            self.collection = group;
+            let submit = (input.lost_focus() || input.has_focus())
+                && !opening
+                && ctx.input(|i| i.key_pressed(Key::Enter));
             let query = normalized(&self.search);
-            let results = matches(&self.loadout.scan.library, &groups[self.collection], &query);
+            let ids = self.collection_ids(group);
+            let results = matches(&self.loadout.scan.library, &ids, &query);
             if submit && !query.is_empty() {
                 picked = results.first().copied();
                 if picked.is_none() {
                     ctx.memory_mut(|m| m.request_focus(focus));
                 }
             }
-            ui.horizontal(|ui| {
-                let suffix = if results.len() == 1 {
-                    "result"
-                } else {
-                    "results"
-                };
-                ui.label(label(format!("{} {suffix}", results.len())));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(label(format!("Selected    {}", self.src().title))).truncate(),
-                    );
-                });
-            });
+            ui.add_space(2.);
             let mut scroll = ScrollArea::vertical()
                 .id_salt("gallery_tiles")
+                // Reserve all rows on the first frame so the centered modal doesn't
+                // move under the pointer while its scroll area is being measured.
+                .min_scrolled_height(height)
                 .max_height(height)
                 .auto_shrink([false, false]);
             if reset || opening {
@@ -252,19 +317,22 @@ impl Studio {
                 let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
                 let message = if !query.is_empty() {
                     "No matches. Try another name or collection."
-                } else if self.collection == 4 {
-                    "Choose your game in TF2 setup to load its weapon crosshairs."
-                } else if self.collection == 3 {
-                    "Import a PNG or VTF to add a crosshair here."
                 } else {
-                    "No crosshairs in this collection."
+                    match group {
+                        2 => "Installed crosshairs appear here after scanning TF2.",
+                        3 => "Import a PNG or VTF to add a crosshair here.",
+                        4 => "Choose your game in TF2 setup to load its weapon crosshairs.",
+                        5 => "Click the star on a crosshair to save it here.",
+                        6 => "Crosshairs you preview will appear here.",
+                        _ => "No crosshairs in this collection.",
+                    }
                 };
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
                     message,
                     FontId::proportional(15.),
-                    MUTED,
+                    muted(ui),
                 );
             } else {
                 scroll.show_rows(ui, TILE, results.len().div_ceil(cols), |ui, rows| {
@@ -283,6 +351,28 @@ impl Studio {
                     }
                 });
             }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let suffix = if results.len() == 1 {
+                    "result"
+                } else {
+                    "results"
+                };
+                ui.label(
+                    RichText::new(format!("{} {suffix}", results.len()))
+                        .size(13.)
+                        .color(muted(ui)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let status = match results.first() {
+                        Some(&id) if !query.is_empty() && input.has_focus() => {
+                            format!("Enter to preview   {}", self.loadout.scan.library[id].title)
+                        }
+                        _ => format!("Previewing   {}", self.src().title),
+                    };
+                    ui.add(Label::new(RichText::new(status).size(13.).color(muted(ui))).truncate());
+                });
+            });
         });
         if cancel || modal.should_close() {
             self.gallery = false;
@@ -304,8 +394,7 @@ mod tests {
     use crate::tests::{click, press, render};
 
     fn browse(ctx: &Context, studio: &mut Studio, query: &str) -> FullOutput {
-        let button = format!("Browse   {}", studio.loadout.scan.library.len());
-        click(ctx, studio, &button);
+        click(ctx, studio, "Browse");
         assert!(studio.gallery);
         // Let the modal complete its sizing pass and acquire keyboard focus.
         render(ctx, studio, vec![]);
@@ -338,6 +427,55 @@ mod tests {
             editor.id
         );
         click(&ctx, &mut editor, "Undo");
+        assert!(editor.loadout.pending_keys().is_empty());
+    }
+
+    #[test]
+    fn star_toggles_without_selecting_and_recent_keeps_preview_order() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        let start = editor.id;
+        let id = editor
+            .loadout
+            .scan
+            .library
+            .iter()
+            .position(|src| src.title == "crosshair7")
+            .unwrap();
+        browse(&ctx, &mut editor, "crosshair 7");
+        let click_icon = |editor: &mut Studio, key: Id| {
+            render(&ctx, editor, vec![]);
+            let pos = ctx.read_response(key).unwrap().rect.center();
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            render(&ctx, editor, vec![Event::PointerMoved(pos), event(true)]);
+            render(&ctx, editor, vec![event(false)]);
+            assert!(editor.gallery);
+            assert_eq!(editor.id, start);
+            assert!(editor.loadout.pending_keys().is_empty());
+        };
+        click_icon(&mut editor, tile_id(id).with("star"));
+        click(&ctx, &mut editor, "Favorites");
+        assert_eq!(editor.collection, 5);
+        assert_eq!(editor.collection_ids(5), vec![id]);
+        assert_eq!(editor.search, "crosshair 7");
+        click_icon(&mut editor, tile_id(id).with("star"));
+        assert!(editor.collection_ids(5).is_empty());
+
+        click_icon(&mut editor, Id::new("crosshair_gallery").with("clear"));
+        assert!(editor.search.is_empty());
+        editor.prefs.recent = vec!["crosshair7".into(), editor.src().title.clone()];
+        click(&ctx, &mut editor, "Recent");
+        assert_eq!(editor.collection, 6);
+        assert_eq!(editor.collection_ids(6), vec![id, start]);
+        click(&ctx, &mut editor, "crosshair7");
+        assert!(!editor.gallery);
+        assert_eq!(editor.id, id);
         assert!(editor.loadout.pending_keys().is_empty());
     }
 

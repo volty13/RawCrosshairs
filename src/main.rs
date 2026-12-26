@@ -35,38 +35,27 @@ use loadout::{Edit, Loadout};
 use raster::{Filter, Tint};
 use std::path::{Path, PathBuf};
 
-const BG: Color32 = Color32::from_rgb(19, 22, 26);
-const PANEL: Color32 = Color32::from_rgb(28, 32, 38);
-const WELL: Color32 = Color32::from_rgb(40, 46, 54);
-const LINE: Color32 = Color32::from_rgb(57, 65, 74);
-const MUTED: Color32 = Color32::from_rgb(171, 182, 193);
-const TEXT: Color32 = Color32::from_rgb(240, 243, 245);
-const ACCENT: Color32 = Color32::from_rgb(145, 239, 188);
+mod class_icons;
+mod effects_ui;
+mod icons;
+mod prefs;
+mod setup;
+mod theme;
+use std::collections::BTreeMap;
+use theme::*;
 
 fn main() -> eframe::Result<()> {
     let full = std::env::args_os().any(|a| a == "--fullscreen");
-    let mut icon = raster::example().0;
-    for pixel in icon.as_chunks_mut::<4>().0 {
-        *pixel = if pixel[0] > 0 {
-            [22, 33, 37, 255]
-        } else {
-            [145, 239, 188, 255]
-        };
-    }
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1280., 856.])
             .with_min_inner_size([900., 610.])
-            .with_icon(IconData {
-                rgba: icon,
-                width: 64,
-                height: 64,
-            })
+            .with_icon(class_icons::app_icon())
             .with_drag_and_drop(true),
         ..Default::default()
     };
     eframe::run_native(
-        concat!("Reticle  /  TF2 crosshairs  ·  ", env!("CARGO_PKG_VERSION")),
+        concat!("RawCrosshairs  ·  ", env!("CARGO_PKG_VERSION")),
         opts,
         Box::new(move |cc| {
             let mut app = Studio::new(&cc.egui_ctx);
@@ -90,79 +79,19 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-fn style(ctx: &Context) {
-    let mut v = Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = BG;
-    v.override_text_color = Some(TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, LINE);
-    v.widgets.inactive.weak_bg_fill = WELL;
-    v.widgets.inactive.bg_fill = LINE;
-    v.widgets.hovered.weak_bg_fill = LINE;
-    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, ACCENT);
-    v.widgets.active.bg_stroke = Stroke::new(1_f32, ACCENT);
-    v.selection.bg_fill = Color32::from_rgb(43, 83, 70);
-    v.selection.stroke = Stroke::new(1_f32, ACCENT);
-    v.slider_trailing_fill = true;
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = vec2(8., 9.);
-        s.spacing.button_padding = vec2(11., 6.);
-        s.spacing.interact_size.y = 28.;
-        s.spacing.slider_width = 180.;
-        s.spacing.slider_rail_height = 5.;
-        s.spacing.scroll.floating_width = 4.;
-        s.spacing.scroll.floating_allocated_width = 7.;
-        s.spacing.scroll.dormant_handle_opacity = 0.6;
-        s.spacing.scroll.dormant_background_opacity = 0.1;
-        s.text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.));
-        s.text_styles
-            .insert(TextStyle::Button, FontId::proportional(14.));
-    });
-}
-
-fn label(s: impl Into<String>) -> RichText {
-    RichText::new(s).size(13.).color(MUTED)
-}
-fn section(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).color(ACCENT).size(12.).strong());
-}
-fn tabs(ui: &mut Ui, labels: &[&str], v: &mut usize) {
-    let w = (ui.available_width() - 4. * (labels.len() - 1) as f32) / labels.len() as f32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        for (i, text) in labels.iter().enumerate() {
-            let on = i == *v;
-            let btn =
-                Button::new(
-                    RichText::new(*text)
-                        .size(13.)
-                        .color(if on { ACCENT } else { TEXT }),
-                )
-                .fill(if on {
-                    Color32::from_rgb(38, 67, 59)
-                } else {
-                    WELL
-                })
-                .stroke(if on {
-                    Stroke::new(1_f32, ACCENT)
-                } else {
-                    Stroke::NONE
-                });
-            if ui.add_sized([w, 30.], btn).clicked() {
-                *v = i;
-            }
-        }
-    });
-}
-
 type Snapshot = (
     std::collections::BTreeMap<&'static str, Edit>,
     std::collections::BTreeMap<&'static str, &'static str>,
+    BTreeMap<&'static str, Edit>,
 );
 struct Studio {
+    artwork: class_icons::Artwork,
+    prefs: prefs::Prefs,
+    drafts: BTreeMap<&'static str, Edit>,
+    last_weapon: [usize; 9],
+    advanced: bool,
+    hex: String,
+    saved_mark: Option<(String, std::time::Instant)>,
     loadout: Loadout,
     id: usize,
     thumbs: Vec<TextureHandle>,
@@ -214,7 +143,12 @@ impl Studio {
     fn new(ctx: &Context) -> Self {
         style(ctx);
         let tf = steam::find_custom().and_then(|p| Self::resolve_tf(&p));
-        Self::at(ctx, tf)
+        let mut studio = Self::at(ctx, tf);
+        studio.prefs = prefs::Prefs::load();
+        if studio.prefs.dark {
+            theme(ctx, true);
+        }
+        studio
     }
     fn at(ctx: &Context, tf: Option<PathBuf>) -> Self {
         let loadout = Loadout::from(tf);
@@ -241,11 +175,20 @@ impl Studio {
         let texture = upload(ctx, &original);
         let result = original.recolored(Tint::Ink(rgb));
         let mut studio = Self {
+            artwork: class_icons::Artwork::new(ctx),
+            prefs: Default::default(),
+            drafts: Default::default(),
+            last_weapon: std::array::from_fn(|class| {
+                WEAPONS.iter().position(|w| w.class == class).unwrap()
+            }),
+            advanced: false,
+            hex: "00FF00".into(),
+            saved_mark: None,
             id,
             loadout,
             thumbs,
             gallery: false,
-            collection: 1,
+            collection: 0,
             search: String::new(),
             motion: Default::default(),
             weapon_thumbs: Default::default(),
@@ -278,7 +221,7 @@ impl Studio {
             full: false,
             message: None,
         };
-        studio.choose_weapon(0);
+        studio.reset_weapon(0);
         studio.refresh(ctx);
         studio
     }
@@ -485,6 +428,84 @@ mod tests {
     }
 
     #[test]
+    fn light_default_and_header_controls_work_without_a_game() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        let out = render(&ctx, &mut editor, vec![]);
+        assert!(!ctx.style().visuals.dark_mode && !editor.prefs.dark);
+        assert!(!out.shapes.iter().any(|sh| matches!(&sh.shape,
+            Shape::Text(t) if matches!(t.galley.text(), "Locate TF2" | "TF2 setup"))));
+        click(&ctx, &mut editor, egui_phosphor::regular::MOON);
+        render(&ctx, &mut editor, vec![]);
+        assert!(ctx.style().visuals.dark_mode && editor.prefs.dark);
+        click(&ctx, &mut editor, egui_phosphor::regular::SUN);
+        render(&ctx, &mut editor, vec![]);
+        assert!(!ctx.style().visuals.dark_mode && !editor.prefs.dark);
+        click(&ctx, &mut editor, egui_phosphor::regular::GEAR);
+        assert!(editor.details);
+    }
+
+    #[test]
+    fn switching_classes_and_rebinding_preserves_imported_drafts_and_the_queue() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        editor.choose_weapon(1);
+        let first = editor.loadout.active();
+        let mut sprite = Source::example();
+        sprite.title = "My imported crosshair".into();
+        let id = editor.loadout.scan.library.len();
+        editor.loadout.scan.library.push(sprite);
+        editor.choose_source(id);
+        editor.scale = 50;
+        render(&ctx, &mut editor, vec![]);
+        editor.assign();
+        editor.scale = 58;
+        render(&ctx, &mut editor, vec![press(Key::Num2)]);
+        assert_eq!(WEAPONS[editor.loadout.current].class, 1);
+        let root =
+            std::env::temp_dir().join(format!("rawcrosshairs-rebind-{}", std::process::id()));
+        for path in [Some(root), None] {
+            editor.rebind(&ctx, path);
+            let draft = editor.drafts[first];
+            let queued = editor.loadout.pending[first];
+            assert_eq!(queued.settings.scale, 50);
+            assert_eq!(draft.settings.scale, 58);
+            assert_eq!(draft.id, queued.id);
+            assert_eq!(
+                editor.loadout.scan.library[draft.id].title,
+                "My imported crosshair"
+            );
+        }
+        render(&ctx, &mut editor, vec![press(Key::Num1)]);
+        assert_eq!(editor.loadout.current, 1);
+        assert_eq!(editor.scale, 58);
+        editor.undo();
+        assert!(editor.loadout.pending.is_empty());
+        assert_eq!(editor.scale, 58);
+    }
+
+    #[test]
+    fn repeated_bulk_apply_does_not_remove_a_newer_draft_on_an_unchanged_target() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        editor.only_class = true;
+        editor.slots[0] = true;
+        editor.assign();
+        editor.choose_weapon(1);
+        editor.scale = 49;
+        editor.choose_weapon(0);
+        let previous = editor.loadout.pending.clone();
+        editor.slots[0] = true;
+        editor.assign();
+        assert_eq!(editor.loadout.pending, previous);
+        editor.choose_weapon(1);
+        assert_eq!(editor.scale, 49);
+    }
+
+    #[test]
     fn overriding_and_resetting_rgb_reuses_the_same_unmodified_shape() {
         let ctx = Context::default();
         style(&ctx);
@@ -603,12 +624,14 @@ mod tests {
             );
         }
         click(&ctx, &mut editor, "Undo");
+        assert_eq!(editor.slots, [false; 4]);
+        click(&ctx, &mut editor, "Primaries");
         click(&ctx, &mut editor, "Secondaries");
         click(&ctx, &mut editor, "Apply to 8 Scout weapons");
         assert_eq!(editor.loadout.pending.len(), 8);
         click(&ctx, &mut editor, "Undo");
-        click(&ctx, &mut editor, "Secondaries");
         click(&ctx, &mut editor, "Soldier");
+        click(&ctx, &mut editor, "Primaries");
         click(&ctx, &mut editor, "Apply to Soldier primaries   ·   4");
         for w in WEAPONS {
             assert_eq!(
@@ -618,6 +641,7 @@ mod tests {
         }
         click(&ctx, &mut editor, "Undo");
         click(&ctx, &mut editor, "Only Soldier");
+        click(&ctx, &mut editor, "Primaries");
         click(&ctx, &mut editor, "Apply to all primaries   ·   24");
         assert_eq!(editor.loadout.pending.len(), 24);
         assert!(editor.loadout.pending.keys().all(|&key| WEAPONS
@@ -636,7 +660,7 @@ mod tests {
                 "WeaponData { ExplosionEffect ExplosionCore_wall }".into(),
             );
         }
-        click(&ctx, &mut editor, "Additional settings");
+        click(&ctx, &mut editor, "Explosion effects");
         assert!(editor.extra);
         click(&ctx, &mut editor, "TF2 default");
         click(&ctx, &mut editor, "Muzzle flash");

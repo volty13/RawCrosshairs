@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::{icon, Icon};
 
 impl Studio {
     pub(super) fn resolve_tf(path: &Path) -> Option<PathBuf> {
@@ -38,7 +39,12 @@ impl Studio {
     pub(super) fn src(&self) -> &Source {
         &self.loadout.scan.library[self.id]
     }
-    fn weapon_thumbnail(&mut self, ctx: &Context, key: &'static str, edit: Edit) -> TextureId {
+    pub(super) fn weapon_thumbnail(
+        &mut self,
+        ctx: &Context,
+        key: &'static str,
+        edit: Edit,
+    ) -> TextureId {
         if edit.settings.tint == Tint::Original {
             return self.thumbs[edit.id].id();
         }
@@ -61,6 +67,11 @@ impl Studio {
     }
     pub(super) fn choose_source(&mut self, id: usize) {
         self.id = id;
+        let name = self.src().title.clone();
+        if self.prefs.recent.first() != Some(&name) {
+            self.prefs.remember(&name);
+            self.save_prefs();
+        }
         if self.src().width.max(self.src().height) > 2048
             || self.src().kind != defaults::Kind::Static
         {
@@ -73,10 +84,45 @@ impl Studio {
         self.dirty = true;
         self.auto = true;
     }
-    pub(super) fn choose_weapon(&mut self, i: usize) {
-        self.loadout.current = i;
-        self.motion.frame = 0;
-        let e = self.loadout.get(self.loadout.active()).unwrap_or(Edit {
+
+    fn save_prefs(&mut self) {
+        if let Err(e) = self.prefs.save() {
+            self.message = Some((e, true));
+        }
+    }
+    pub(super) fn toggle_star(&mut self, id: usize) {
+        let key = self.loadout.scan.library[id].title.clone();
+        if !self.prefs.favorites.remove(&key) {
+            self.prefs.favorites.insert(key);
+        }
+        self.save_prefs();
+    }
+    pub(super) fn collection_ids(&self, i: usize) -> Vec<usize> {
+        let art = &self.loadout.scan.library;
+        match i {
+            5 => art
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| self.prefs.favorites.contains(&s.title))
+                .map(|(i, _)| i)
+                .collect(),
+            6 => self
+                .prefs
+                .recent
+                .iter()
+                .filter_map(|s| art.iter().position(|a| &a.title == s))
+                .collect(),
+            _ => self.loadout.ids(i),
+        }
+    }
+    pub(super) fn browse(&mut self) {
+        self.search.clear();
+        // Always start in the full library so search can find another collection.
+        self.collection = 0;
+        self.gallery = true;
+    }
+    fn assigned(&self, key: &str) -> Edit {
+        self.loadout.get(key).unwrap_or(Edit {
             id: self.loadout.sample,
             settings: Settings {
                 native: false,
@@ -86,7 +132,38 @@ impl Studio {
                 tint: Tint::Original,
                 filter: Filter::Crisp,
             },
-        });
+        })
+    }
+    fn save_draft(&mut self) {
+        let key = self.loadout.active();
+        let change = self.edit();
+        if change == self.assigned(key) {
+            self.drafts.remove(key);
+        } else {
+            self.drafts.insert(key, change);
+        }
+    }
+    pub(super) fn reset_weapon(&mut self, i: usize) {
+        self.drafts.remove(WEAPONS[i].script);
+        self.view_weapon(i);
+    }
+    pub(super) fn choose_weapon(&mut self, i: usize) {
+        self.save_draft();
+        self.view_weapon(i);
+    }
+    pub(super) fn view_weapon(&mut self, i: usize) {
+        if self.loadout.current != i {
+            self.slots = [false; 4];
+        }
+        self.loadout.current = i;
+        self.last_weapon[WEAPONS[i].class] = i;
+        self.motion.frame = 0;
+        let key = self.loadout.active();
+        let e = self
+            .drafts
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| self.assigned(key));
         self.native = e.settings.native;
         self.auto = e.settings.auto;
         self.id = e.id;
@@ -104,20 +181,62 @@ impl Studio {
                 2
             }
         };
+        self.hex = self.rgb_code();
         self.dirty = true;
     }
-    pub(super) fn replace(&mut self, ctx: &Context, tf: Option<PathBuf>) {
-        self.loadout = Loadout::from(tf);
-        self.history.clear();
+
+    fn map_source(old: &Loadout, new: &mut Loadout, idx: usize) -> usize {
+        let src = &old.scan.library[idx];
+        if let Some(i) = new.scan.library.iter().position(|other| {
+            src.title == other.title
+                && src.width == other.width
+                && src.height == other.height
+                && src.origin == other.origin
+                && src.point == other.point
+                && src.kind == other.kind
+                && src.pixels == other.pixels
+        }) {
+            return i;
+        }
+        let i = new.scan.library.len();
+        new.scan.library.push(src.clone());
+        i
+    }
+    // Remap source IDs when switching from offline editing to the actual game,
+    // or when rereading a pack after installation. No queue action writes to TF2.
+    pub(super) fn rebind(&mut self, ctx: &Context, tf: Option<PathBuf>) {
+        let mut next = Loadout::from(tf);
+        let current = self.loadout.current;
+        let mut remap = BTreeMap::new();
+        let mut new_id = |id| {
+            *remap
+                .entry(id)
+                .or_insert_with(|| Self::map_source(&self.loadout, &mut next, id))
+        };
+        for id in self.loadout.ids(3) {
+            new_id(id);
+        }
+        let mut pending = self.loadout.pending.clone();
+        for e in self.drafts.values_mut().chain(pending.values_mut()) {
+            e.id = new_id(e.id);
+        }
+        for (prior, _, drafts) in &mut self.history {
+            for edit in prior.values_mut().chain(drafts.values_mut()) {
+                edit.id = new_id(edit.id);
+            }
+        }
+        next.pending = pending;
+        next.effects = self.loadout.effects.clone();
+        self.loadout = next;
         self.slots = [false; 4];
         self.extra = false;
         self.gallery = false;
-        self.collection = 1;
+        self.collection = 0;
         self.search.clear();
         self.thumbs.clear();
         self.weapon_thumbs.clear();
         self.complete_thumbs(ctx);
-        self.choose_weapon(0);
+        self.view_weapon(current);
         self.review = false;
         self.refresh(ctx);
     }
@@ -126,188 +245,304 @@ impl Studio {
             self.thumbs.push(Self::thumbnail(ctx, item));
         }
     }
+
     pub(super) fn remember(&mut self) {
         if self.history.len() >= 64 {
             self.history.remove(0);
         }
-        self.history
-            .push((self.loadout.pending.clone(), self.loadout.effects.clone()));
+        self.history.push((
+            self.loadout.pending.clone(),
+            self.loadout.effects.clone(),
+            self.drafts.clone(),
+        ));
     }
     pub(super) fn finish_action(&mut self) {
         if self
             .history
             .last()
-            .is_some_and(|(p, e)| *p == self.loadout.pending && *e == self.loadout.effects)
+            .is_some_and(|(p, e, _)| *p == self.loadout.pending && *e == self.loadout.effects)
         {
             self.history.pop();
         }
     }
     pub(super) fn assign(&mut self) {
+        if self.result.visible.0 == 0 && self.src().kind != defaults::Kind::Hidden {
+            return;
+        }
+        self.save_draft();
+        let targets = self.loadout.targets(self.only_class, self.slots);
+        if targets.is_empty() {
+            return;
+        }
         self.remember();
         self.loadout.all(self.edit(), self.only_class, self.slots);
-        self.finish_action();
-    }
-    pub(super) fn undo(&mut self) {
-        if let Some((pending, effects)) = self.history.pop() {
-            let key = self.loadout.active();
-            let revert = self.loadout.pending.get(key) != pending.get(key)
-                && self.loadout.pending.get(key) == Some(&self.edit());
-            self.loadout.pending = pending;
-            self.loadout.effects = effects;
-            if revert {
-                self.choose_weapon(self.loadout.current);
+        self.slots = [false; 4];
+        // A repeated bulk assignment must leave newer, unapplied work intact.
+        if let Some((before, _, _)) = self.history.last() {
+            for &key in &targets {
+                if before.get(key) != self.loadout.pending.get(key) {
+                    self.drafts.remove(key);
+                }
             }
         }
+        self.finish_action();
+        self.save_draft();
+        let number = targets
+            .iter()
+            .filter(|&&key| self.loadout.pending.contains_key(key))
+            .count();
+        let message = match number {
+            0 => "Already assigned".into(),
+            1 => "1 weapon queued".into(),
+            n => format!("{n} weapons queued"),
+        };
+        self.saved_mark = Some((message, std::time::Instant::now()));
     }
-    fn header(&mut self, ctx: &Context) {
-        TopBottomPanel::top("bar")
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(20, 12)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(28., 32.), Sense::hover());
-                    for d in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
-                        ui.painter().line_segment(
-                            [r.center() + d * 6., r.center() + d * 13.],
-                            Stroke::new(3_f32, ACCENT),
-                        );
+    pub(super) fn undo(&mut self) {
+        if let Some((pending, effects, drafts)) = self.history.pop() {
+            let mut active = false;
+            for &key in self.loadout.pending.keys().chain(pending.keys()) {
+                if self.loadout.pending.get(key) != pending.get(key)
+                    && !self.drafts.contains_key(key)
+                {
+                    if let Some(&e) = drafts.get(key) {
+                        self.drafts.insert(key, e);
                     }
-                    ui.painter().circle_filled(r.center(), 2., ACCENT);
-                    ui.label(RichText::new("Reticle").size(23.).strong());
-                    ui.add_space(9.);
-                    ui.separator();
-                    ui.add_space(5.);
-                    if self.loadout.tf.is_some() {
-                        let (dot, _) = ui.allocate_exact_size(vec2(8., 12.), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.5, ACCENT);
-                        if ui
-                            .button("TF2 setup")
-                            .on_hover_text("Check folders, rescan or undo the last install")
-                            .clicked()
-                        {
-                            self.details = true;
-                        }
-                    } else if ui.button("Locate TF2").clicked() {
-                        self.details = true;
-                    }
-                    if ui.available_width() > 710. {
-                        ui.label(label(format!(
-                            "{} custom   /   {} stock",
-                            self.loadout.scan.assignments.len(),
-                            self.loadout
-                                .stock
-                                .weapons
-                                .keys()
-                                .filter(|&&key| !self.loadout.scan.assignments.contains_key(key))
-                                .count()
-                        )));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button("Additional settings")
-                            .on_hover_text("Change explosion effects")
-                            .clicked()
-                        {
-                            self.open_extra();
-                        }
-                        ui.separator();
-                        self.file_buttons(ui, false);
-                    });
-                });
-            });
+                    active |= key == self.loadout.active();
+                }
+            }
+            self.loadout.pending = pending;
+            self.loadout.effects = effects;
+            if active {
+                self.view_weapon(self.loadout.current);
+            }
+            self.saved_mark = Some(("Undone".into(), std::time::Instant::now()));
+        }
+    }
+    pub(super) fn flip_theme(&mut self, ctx: &Context) {
+        self.prefs.dark = !self.prefs.dark;
+        theme(ctx, self.prefs.dark);
+        self.save_prefs();
+    }
+    pub(super) fn review_button(&mut self, ui: &mut Ui, width: f32) {
+        let n = self.loadout.pending_keys().len();
+        let text = if n == 0 {
+            "Review loadout".to_string()
+        } else {
+            format!("Review & install   ·   {n}")
+        };
+        if button(ui, &text, Some(Icon::Layers), width, n > 0)
+            .on_hover_text("Review the current loadout and install queued changes")
+            .clicked()
+        {
+            self.review = true;
+        }
     }
     pub(super) fn file_buttons(&mut self, ui: &mut Ui, compact: bool) {
-        if ui
-            .button("Export")
-            .on_hover_text("Save the preview as a PNG, VTF, VMT and script block")
-            .clicked()
+        if button(
+            ui,
+            "Import",
+            Some(Icon::Import),
+            if compact { 87. } else { 92. },
+            false,
+        )
+        .on_hover_text("Import a PNG or VTF   ·   Ctrl+O")
+        .clicked()
+        {
+            self.open();
+        }
+        if button(
+            ui,
+            "Export",
+            Some(Icon::Export),
+            if compact { 87. } else { 92. },
+            false,
+        )
+        .on_hover_text("Export the selected sprite, PNG, material and script block")
+        .clicked()
         {
             self.refresh(ui.ctx());
             self.export();
         }
-        if ui
-            .button(if compact {
-                "Import"
-            } else {
-                "Import PNG / VTF"
-            })
-            .clicked()
-        {
-            self.open();
+    }
+    pub(super) fn preferences_buttons(&mut self, ui: &mut Ui) {
+        let setup = if self.loadout.tf.is_some() {
+            "TF2 setup  ·  Game folder, stock scale and backups"
+        } else {
+            "Locate TF2  ·  Choose your game folder"
+        };
+        if small_icon(ui, Icon::Settings, setup, self.details).clicked() {
+            self.details = true;
+        }
+        let (glyph, hint) = if self.prefs.dark {
+            (Icon::Sun, "Switch to light theme")
+        } else {
+            (Icon::Moon, "Switch to dark theme")
+        };
+        if small_icon(ui, glyph, hint, false).clicked() {
+            self.flip_theme(ui.ctx());
         }
     }
-    fn class_picker(&mut self, ui: &mut Ui, compact: bool) {
-        let old = WEAPONS[self.loadout.current].class;
-        let mut class = old;
-        if compact || ui.available_width() < 682. {
-            ui.horizontal(|ui| {
-                ui.label(label("Class"));
-                ComboBox::from_id_salt("class")
-                    .width(ui.available_width())
-                    .selected_text(CLASSES[class])
-                    .show_ui(ui, |ui| {
-                        for (i, c) in CLASSES.iter().enumerate() {
-                            ui.selectable_value(&mut class, i, *c);
-                        }
-                    });
-            });
-        } else {
-            let item = (ui.available_width() - 8. * 3.) / 9.;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.;
-                for (i, c) in CLASSES.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(item, 36.), Sense::click());
-                    if resp.clicked() {
-                        class = i;
-                    }
-                    let active = class == i;
-                    if active || resp.hovered() {
-                        ui.painter().rect_filled(
-                            r,
-                            5,
-                            if active {
-                                Color32::from_rgb(35, 63, 54)
+
+    fn header(&mut self, ctx: &Context) {
+        let width = ctx.screen_rect().width();
+        let short = ctx.screen_rect().height() < 735.;
+        let compact = width < 1040.;
+        let margin = if compact { 14 } else { 22 };
+        let chrome = ctx.style().visuals.window_fill;
+        TopBottomPanel::top("bar")
+            .frame(
+                Frame::new()
+                    .fill(chrome)
+                    .inner_margin(Margin::symmetric(margin, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8., 0.);
+                let h = if short { 53. } else { 62. };
+                ui.horizontal(|ui| {
+                    ui.set_height(h);
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(33.), Sense::hover());
+                    Image::new(&self.artwork.logo).paint_at(ui, r);
+                    ui.label(title("RawCrosshairs", if compact { 19. } else { 22. }));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.preferences_buttons(ui);
+                        ui.add_space(3.);
+                        self.review_button(
+                            ui,
+                            if self.loadout.pending_keys().is_empty() {
+                                154.
                             } else {
-                                WELL
+                                184.
                             },
                         );
-                    }
-                    ui.painter().text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        *c,
-                        FontId::proportional(14.),
-                        if active { ACCENT } else { TEXT },
-                    );
-                    if active {
-                        ui.painter().hline(
-                            r.x_range().shrink(4.),
-                            r.bottom() - 1.,
-                            Stroke::new(2_f32, ACCENT),
+
+                        if button(
+                            ui,
+                            if compact {
+                                "Effects"
+                            } else {
+                                "Explosion effects"
+                            },
+                            Some(Icon::Sliders),
+                            if compact { 92. } else { 158. },
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.open_extra();
+                        }
+                        if !compact {
+                            ui.add_space(3.);
+                        }
+                        // Right-to-left order keeps Import before Export.
+                        if button(
+                            ui,
+                            "Export",
+                            Some(Icon::Export),
+                            if compact { 84. } else { 91. },
+                            false,
+                        )
+                        .on_hover_text("Export sprite and material")
+                        .clicked()
+                        {
+                            self.refresh(ctx);
+                            self.export();
+                        }
+                        if button(
+                            ui,
+                            "Import",
+                            Some(Icon::Import),
+                            if compact { 84. } else { 91. },
+                            false,
+                        )
+                        .on_hover_text("Open PNG or VTF   ·   Ctrl+O")
+                        .clicked()
+                        {
+                            self.open();
+                        }
+                    });
+                });
+                rule(ui);
+                let h = if short { 40. } else { 49. };
+                let class = WEAPONS[self.loadout.current].class;
+                let w = ui.available_width() / 9.;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.;
+                    for (i, c) in CLASSES.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                        let marked = WEAPONS.iter().any(|a| {
+                            a.class == i
+                                && (self.loadout.pending.contains_key(a.script)
+                                    || self.loadout.effects.contains_key(a.script))
+                        });
+                        let active = class == i;
+                        if resp.hovered() || active {
+                            ui.painter().rect_filled(
+                                r.shrink2(vec2(2., 5.)),
+                                7,
+                                if active { tinted(ui) } else { soft(ui) },
+                            );
+                        }
+                        let color = if active { accent(ui) } else { ink(ui) };
+                        let font = bold(if compact { 13. } else { 14.5 });
+                        let galley = ui.painter().layout_no_wrap(c.to_string(), font, color);
+                        let side = if compact { 22. } else { 27. };
+                        let gap = if compact { 3. } else { 6. };
+                        let x = r.center().x - (galley.size().x + gap + side) / 2.;
+                        let badge = Rect::from_center_size(
+                            pos2(x + side * 0.5, r.center().y),
+                            Vec2::splat(side),
                         );
+                        Image::new(&self.artwork.badges[i]).paint_at(ui, badge);
+                        ui.painter().galley(
+                            pos2(x + side + gap, r.center().y - galley.size().y * 0.5 - 0.5),
+                            galley,
+                            color,
+                        );
+                        if marked {
+                            ui.painter().circle_filled(
+                                r.right_top() + vec2(-9., 10.),
+                                3.,
+                                accent(ui),
+                            );
+                        }
+                        if resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!("{c}   ·   {}", i + 1))
+                            .clicked()
+                            && !active
+                        {
+                            self.choose_weapon(self.last_weapon[i]);
+                            self.refresh(ctx);
+                        }
                     }
-                }
+                });
             });
-        }
-        if old != class {
-            self.choose_weapon(WEAPONS.iter().position(|w| w.class == class).unwrap());
-            self.refresh(ui.ctx());
-        }
     }
+
     pub(super) fn loadout_picker(&mut self, ui: &mut Ui) {
-        self.class_picker(ui, true);
-        let mut i = self.loadout.current;
-        let class = WEAPONS[i].class;
+        let weapon = WEAPONS[self.loadout.current];
+        let mut class = weapon.class;
+        let mut index = self.loadout.current;
+        let available = ui.available_width();
         ui.horizontal(|ui| {
-            ui.label(label("Weapon"));
+            ui.add(Image::new(&self.artwork.badges[class]).fit_to_exact_size(Vec2::splat(22.)));
+            ComboBox::from_id_salt("class")
+                .width(available * 0.32)
+                .selected_text(CLASSES[class])
+                .show_ui(ui, |ui| {
+                    for (i, name) in CLASSES.iter().enumerate() {
+                        ui.selectable_value(&mut class, i, *name);
+                    }
+                });
+            if class != weapon.class {
+                index = self.last_weapon[class];
+            }
             ComboBox::from_id_salt("weapon")
                 .width(ui.available_width())
                 .height(380.)
                 .truncate()
-                .selected_text(WEAPONS[i].name)
+                .selected_text(WEAPONS[index].name)
                 .show_ui(ui, |ui| {
                     let mut slot = "";
                     ui.spacing_mut().item_spacing.y = 2.;
@@ -316,100 +551,152 @@ impl Studio {
                             slot = w.slot;
                             ui.label(label(slot));
                         }
-                        ui.selectable_value(&mut i, j, w.name)
+                        ui.selectable_value(&mut index, j, w.name)
                             .on_hover_text(w.script);
                     }
                 });
         });
-        if i != self.loadout.current {
-            self.choose_weapon(i);
+        if index != self.loadout.current {
+            self.choose_weapon(index);
+            self.refresh(ui.ctx());
         }
         self.scene.selector(ui);
     }
+
     fn weapon_columns(&mut self, ui: &mut Ui, class: usize) {
-        let slots: Vec<_> = ["Primary", "Secondary", "Melee", "Utility"]
+        let groups = ["Primary", "Secondary", "Melee", "Utility"]
             .into_iter()
-            .filter(|s| WEAPONS.iter().any(|w| w.class == class && w.slot == *s))
-            .collect();
+            .filter(|slot| WEAPONS.iter().any(|w| w.class == class && w.slot == *slot))
+            .collect::<Vec<_>>();
         let mut selected = None;
-        let keys = self.loadout.pending_keys();
-        let height = ui.available_height().max(64.);
+        let compact = ui.available_width() < 710.;
+        let height = ui.available_height();
+        let row_h = ((height - 28.) / 4. - 4.).clamp(if compact { 30. } else { 33. }, 46.);
+        let pending = self.loadout.pending_keys();
         ScrollArea::vertical()
             .id_salt(("weapon_list", class))
-            .max_height(height)
             .auto_shrink([false, true])
+            .max_height(height)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10., 4.);
-                ui.columns(slots.len(), |cols| {
-                    for (ui, slot) in cols.iter_mut().zip(slots) {
-                        let width = ui.available_width();
-                        let count = WEAPONS
-                            .iter()
-                            .filter(|w| w.class == class && w.slot == slot)
-                            .count();
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(slot).size(15.).strong());
-                            ui.label(label(count.to_string()));
-                        });
-                        for (i, w) in WEAPONS
+                ui.spacing_mut().item_spacing = vec2(if compact { 7. } else { 11. }, 4.);
+                ui.columns(groups.len(), |cols| {
+                    for (ui, slot) in cols.iter_mut().zip(groups) {
+                        let entries = WEAPONS
                             .iter()
                             .enumerate()
-                            .filter(|(_, w)| w.class == class && w.slot == slot)
-                        {
-                            let (r, response) =
-                                ui.allocate_exact_size(vec2(width, 34.), Sense::click());
+                            .filter(|(_, w)| w.class == class && w.slot == slot);
+                        let count = entries.clone().count();
+                        ui.horizontal(|ui| {
+                            ui.set_height(21.);
+                            ui.label(title(slot, 14.));
+                            ui.label(label(count.to_string()));
+                        });
+                        for (i, w) in entries {
+                            let key = w.script;
+                            let (r, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), row_h),
+                                Sense::click(),
+                            );
                             let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                            let active = i == self.loadout.current;
-                            p.rect_filled(
+                            let current = i == self.loadout.current;
+                            let staged = pending.contains(key);
+                            let draft = self.drafts.contains_key(key);
+                            let color = if current { accent(ui) } else { ink(ui) };
+                            p.rect(
                                 r,
-                                5,
-                                if active {
-                                    Color32::from_rgb(35, 63, 54)
-                                } else if response.hovered() {
-                                    WELL
-                                } else {
-                                    PANEL
-                                },
+                                7,
+                                if current { tinted(ui) } else { surface(ui) },
+                                Stroke::new(
+                                    if current { 1.5_f32 } else { 1. },
+                                    if current || response.hovered() {
+                                        accent(ui)
+                                    } else {
+                                        line(ui)
+                                    },
+                                ),
+                                StrokeKind::Inside,
                             );
-                            if active {
-                                p.rect_stroke(r, 5, Stroke::new(1_f32, ACCENT), StrokeKind::Inside);
-                            }
-                            let mut title = "Unassigned";
-                            if let Some(e) = self.loadout.get(w.script) {
-                                if width >= 190. {
-                                    p.image(
-                                        self.weapon_thumbnail(ui.ctx(), w.script, e),
-                                        Rect::from_center_size(
-                                            r.left_center() + vec2(20., 0.),
-                                            Vec2::splat(29.),
-                                        ),
-                                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                        Color32::WHITE,
+                            let edit = self
+                                .drafts
+                                .get(key)
+                                .copied()
+                                .or_else(|| self.loadout.get(key));
+                            let mut start = 9.;
+                            let mut name = "Unassigned";
+                            if let Some(e) = edit {
+                                if r.width() > 162. {
+                                    let side = (row_h - 9.).min(30.);
+                                    let well = Rect::from_center_size(
+                                        r.left_center() + vec2(side * 0.5 + 5., 0.),
+                                        Vec2::splat(side),
                                     );
+                                    p.rect_filled(well, 5, WELL);
+                                    if self.loadout.scan.library[e.id].kind
+                                        != defaults::Kind::Hidden
+                                    {
+                                        p.image(
+                                            self.weapon_thumbnail(ui.ctx(), key, e),
+                                            well.shrink(2.5),
+                                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        p.text(
+                                            well.center(),
+                                            Align2::CENTER_CENTER,
+                                            "–",
+                                            FontId::proportional(13.),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    start = side + 13.;
                                 }
-                                title = &self.loadout.scan.library[e.id].title;
+                                name = &self.loadout.scan.library[e.id].title;
                             }
-                            let start = if width >= 190. { 39. } else { 9. };
-                            let fg = if active { ACCENT } else { TEXT };
-                            let galley = p.layout(
-                                w.name.to_string(),
-                                FontId::proportional(if width >= 190. { 14. } else { 13. }),
-                                fg,
-                                width - start - 14.,
+                            let mut job = text::LayoutJob::simple_singleline(
+                                w.name.to_owned(),
+                                if current {
+                                    bold(if compact { 13. } else { 14. })
+                                } else {
+                                    FontId::proportional(if compact { 13. } else { 14. })
+                                },
+                                color,
                             );
+                            job.wrap.max_width = (r.width()
+                                - start
+                                - if draft || staged || current { 22. } else { 8. })
+                            .max(20.);
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            let galley = p.layout_job(job);
                             p.galley(
-                                r.left_center() + vec2(start, -galley.size().y * 0.5),
+                                r.left_center() + vec2(start, -galley.size().y / 2. - 0.5),
                                 galley,
-                                fg,
+                                color,
                             );
-                            if keys.contains(w.script) {
-                                p.circle_filled(r.right_center() - vec2(10., 0.), 3., ACCENT);
+                            let pos = r.right_center() - vec2(13., 0.);
+                            if draft {
+                                p.circle_filled(pos, 3.8, Color32::from_rgb(221, 139, 27));
+                            } else if staged {
+                                p.circle_filled(pos, 7., positive(ui));
+                                icon(&p, pos, 11., Icon::Check, Color32::WHITE);
+                            } else if current {
+                                icon(&p, pos, 15., Icon::ChevronRight, color);
                             }
-                            let mut info = format!("{} · {}\n{}", w.name, title, w.script);
+                            let mut info = format!("{} · {}\n{}", w.name, name, key);
                             if !w.shared_names().is_empty() {
                                 info.push_str(&format!("\nAlso affects {}", w.shared_names()));
                             }
-                            if response.on_hover_text(info).clicked() {
+                            if draft {
+                                info.push_str("\nUnapplied draft");
+                            } else if staged {
+                                info.push_str("\nQueued for review");
+                            }
+                            if response
+                                .on_hover_text(info)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 selected = Some(i);
                             }
                         }
@@ -417,102 +704,98 @@ impl Studio {
                 });
             });
         if let Some(i) = selected {
-            self.choose_weapon(i);
-            ui.ctx().request_repaint();
+            if i != self.loadout.current {
+                self.choose_weapon(i);
+                self.refresh(ui.ctx());
+                ui.ctx().request_repaint();
+            }
         }
     }
     fn normal(&mut self, ctx: &Context) {
         self.header(ctx);
+        let width = ctx.screen_rect().width();
+        let short = ctx.screen_rect().height() < 735.;
+        let compact = width < 1040.;
+        let pad = if compact { 12 } else { 20 };
         if self.message.is_some() {
-            TopBottomPanel::bottom("notice")
-                .frame(Frame::new().fill(WELL).inner_margin(9))
-                .show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| self.notice(ui));
-                });
+            TopBottomPanel::bottom("notice").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| self.notice(ui));
+            });
         }
+        let panel_width = if compact {
+            329.
+        } else if width < 1200. {
+            348.
+        } else {
+            374.
+        };
         SidePanel::right("edit")
-            .exact_width(348.)
+            .exact_width(panel_width)
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(18, 14)),
+                    .fill(ctx.style().visuals.window_fill)
+                    .inner_margin(Margin::symmetric(
+                        if compact { 14 } else { 19 },
+                        if short { 9 } else { 16 },
+                    )),
             )
             .show(ctx, |ui| self.draw_panel(ui));
-        CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(BG)
-                    .inner_margin(Margin::symmetric(20, 14)),
-            )
-            .show(ctx, |ui| {
-                self.class_picker(ui, false);
-                let w = WEAPONS[self.loadout.current];
-                let width = ui.available_width();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(w.name)
-                            .size(if width < 558. { 16. } else { 20. })
-                            .strong(),
-                    );
-                    if width > 630. {
-                        ui.label(label(w.slot));
+        CentralPanel::default().frame(Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(Margin::symmetric(pad,if short{9}else{13})))
+            .show(ctx,|ui|{
+            let w=WEAPONS[self.loadout.current];
+            let width=ui.available_width();
+            ui.spacing_mut().item_spacing.y=if short{5.}else{9.};
+            ui.horizontal(|ui|{
+                ui.set_height(if short{30.}else{36.});
+                let tools_w=if compact{179.}else{255.};
+                let title_w=width-tools_w-16.;
+                ui.allocate_ui_with_layout(vec2(title_w,30.),Layout::left_to_right(Align::Center),|ui|{
+                    let draft=self.drafts.contains_key(w.script);
+                    let queued=self.loadout.pending.contains_key(w.script);
+                    let (status,color)=if draft{("Draft",warning(ui))}else if queued{("Queued",positive(ui))}else if self.loadout.installed(w.script).is_some(){("Installed",muted(ui))}else if self.loadout.stock.weapons.contains_key(w.script){("Stock",muted(ui))}else{("Preview",muted(ui))};
+                    ui.add(Label::new(title(w.name,if compact{19.}else{22.})).truncate()).on_hover_text(w.name);
+                    if ui.available_width()>77. {
+                        let group=Frame::new().fill(surface(ui)).stroke(Stroke::new(1_f32,line(ui))).inner_margin(Margin::symmetric(8,3)).corner_radius(10).show(ui,|ui|{ui.label(title(status,12.).color(color));});
+                        group.response.on_hover_text(if draft{"Saved while you switch weapons. Apply to add this edit to review."}else if queued{"Ready for Review & install"}else{self.loadout.scan.packs.get(w.script).map_or("Current design",String::as_str)});
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Fullscreen   F").clicked() {
-                            self.set_full(ctx, true);
-                        }
-                        ui.separator();
-                        for (i, z) in [(2, "8×"), (1, "4×"), (0, "1×")] {
-                            ui.selectable_value(&mut self.zoom, i, z);
-                        }
-                    });
                 });
-                let reserve = if ui.available_height() > 550. {
-                    246.
-                } else {
-                    194.
-                };
-                let h = (width * 9. / 16.)
-                    .min(ui.available_height() - reserve)
-                    .max(108.);
-                let (r, response) = ui.allocate_exact_size(vec2(width, h), Sense::click());
-                self.preview(ctx, ui.painter(), r, false);
-                if response.double_clicked() {
-                    self.set_full(ctx, true);
-                }
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2((width * 0.56).min(375.), 28.),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            self.scene.selector(ui);
-                        },
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if width > 660. {
-                            ui.label(label("Hold Space for original color"));
-                            ui.separator();
-                        }
-                        let (w, h) = self.result.visible;
-                        ui.label(label(format!("{w} × {h} px")))
-                            .on_hover_text("Visible crosshair at 1×");
-                    });
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                    if button(ui,if compact{""}else{"Fullscreen"},Some(Icon::Expand),if compact{34.}else{111.},false).on_hover_text("Fullscreen preview   ·   F").clicked(){self.set_full(ctx,true);}
+                    segments(ui,&["1×","4×","8×"],&mut self.zoom,if compact{128.}else{135.},32.);
                 });
-                ui.separator();
-                self.weapon_columns(ui, w.class);
             });
+            let reserve=if short{205.}else{(ui.available_height()*0.345).clamp(236.,288.)};
+            let h=(ui.available_height()-reserve).max(117.);
+            let (r,response)=ui.allocate_exact_size(vec2(width,h),Sense::click());
+            // Center-crop only the windowed background. The overlay still uses physical pixels.
+            let canvas=Rect::from_center_size(r.center(),vec2(width.max(h*16./9.),h.max(width*9./16.)));
+            let p=ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+            self.preview(ctx,&p,canvas,false);
+            if response.double_clicked(){self.set_full(ctx,true);}
+            ui.horizontal(|ui|{
+                ui.allocate_ui_with_layout(vec2((width*0.68).min(427.),29.),Layout::top_down(Align::Min),|ui|{
+                    self.scene.selector(ui);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                    let (w,h)=self.result.visible;
+                    ui.label(title(format!("{w} × {h} px"),13.).color(muted(ui))).on_hover_text("Visible crosshair at 1×");
+                    if width>720.{ui.label(label("Visible size"));}
+                });
+            });
+            self.weapon_columns(ui,w.class);
+        });
     }
     pub(super) fn notice(&mut self, ui: &mut Ui) {
         if let Some((s, bad)) = &self.message {
-            ui.colored_label(if *bad { Color32::LIGHT_RED } else { ACCENT }, s);
+            ui.colored_label(if *bad { danger(ui) } else { positive(ui) }, s);
             if ui.small_button("Dismiss").clicked() {
                 self.message = None;
             }
         }
     }
     fn full_view(&mut self, ctx: &Context) {
-        let overlay = ctx.screen_rect().right() - 359.;
+        let overlay = ctx.screen_rect().right() - 381.;
         let scroll = ctx.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.
             && !self.gallery
@@ -536,13 +819,13 @@ impl Studio {
                 .order(Order::Middle)
                 .show(ctx, |ui| {
                     Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(23, 27, 32, 243))
-                        .stroke(Stroke::new(1_f32, LINE))
+                        .fill(surface(ui))
+                        .stroke(Stroke::new(1_f32, line(ui)))
                         .corner_radius(10)
                         .inner_margin(14)
                         .show(ui, |ui| {
-                            ui.set_width(312.);
-                            ui.set_max_height((ctx.screen_rect().height() - 56.).max(200.));
+                            ui.set_width(328.);
+                            ui.set_height((ctx.screen_rect().height() - 56.).clamp(200., 924.));
                             if self.message.is_some() {
                                 self.notice(ui);
                             }
@@ -553,95 +836,9 @@ impl Studio {
             ctx.set_cursor_icon(CursorIcon::None);
         }
     }
-    fn stock_controls(&mut self, ui: &mut Ui) {
-        if self.loadout.stock.ids.is_empty() {
-            return;
-        }
-        // The stock map is keyed by script, so shared weapons are counted once.
-        let keys: Vec<_> = self
-            .loadout
-            .stock
-            .weapons
-            .keys()
-            .copied()
-            .filter(|&key| {
-                !self.loadout.scan.assignments.contains_key(key)
-                    && !self.loadout.scan.scripts.contains_key(key)
-                    && !self.loadout.pending.contains_key(key)
-            })
-            .collect();
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Stock scale");
-            ui.add_sized([48., 28.], DragValue::new(&mut self.stock_scale).range(8..=96));
-            ui.label(label(format!("{} eligible", keys.len())));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hint = "Use each weapon's own TF2 crosshair. Skip weapons with an installed script, assignment or pending crosshair change.";
-                if ui.add_enabled(!keys.is_empty(), Button::new("Queue for unassigned weapons"))
-                    .on_hover_text(hint)
-                    .on_disabled_hover_text(hint)
-                    .clicked()
-                {
-                    let before = self.loadout.pending.len();
-                    self.remember();
-                    for key in keys {
-                        if let Some(edit) = self.loadout.stock_edit(key, self.stock_scale) {
-                            self.loadout.stage(key, edit);
-                        }
-                    }
-                    self.finish_action();
-                    if self.loadout.pending.len() > before {
-                        self.choose_weapon(self.loadout.current);
-                        self.details = false;
-                        self.review = true;
-                    }
-                }
-            });
-        });
-    }
 
     fn dialogs(&mut self, ctx: &Context) {
-        if self.details {
-            let mut open = true;
-            Window::new("TF2 setup").open(&mut open).collapsible(false).resizable(false).default_width(470.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
-                ui.set_width(465.);
-                let path=self.loadout.tf.as_ref().map(|p|p.display().to_string()).unwrap_or("TF2 not detected".into());
-                ui.label(path);
-                let cfg=&self.loadout.cfg;
-                ui.label(label(format!("Saved scale {}   /   RGB {} {} {}   /   {} loaded scripts",cfg.scale,cfg.rgb[0],cfg.rgb[1],cfg.rgb[2],self.loadout.scan.scripts.len())));
-                if !cfg.file.is_empty(){ui.colored_label(Color32::LIGHT_YELLOW,"A global crosshair file may override weapon assignments.");}
-                if !self.loadout.pending_keys().is_empty(){ui.label("Install or discard pending edits before rescanning.");}
-                ui.add_enabled_ui(self.loadout.pending_keys().is_empty(),|ui|{
-                    ui.horizontal(|ui|{
-                        if ui.button("Choose TF2 folder").clicked(){
-                            if let Some(dir)=rfd::FileDialog::new().pick_folder(){
-                                if let Some(tf)=Self::resolve_tf(&dir){self.replace(ctx,Some(tf));self.message=None;}
-                                else{self.message=Some(("Choose Team Fortress 2 or its tf folder.".into(),true));}
-                            }
-                        }
-                        if ui.button("Rescan").clicked(){self.replace(ctx,self.loadout.tf.clone());}
-                        let undo=self.loadout.tf.as_deref().is_some_and(install::can_restore);
-                        if ui.add_enabled(undo,Button::new("Undo last install")).clicked() && confirm("Restore the previous Reticle pack? Close TF2 first. Your other packs will stay in place.") {
-                            match install::restore(self.loadout.tf.as_deref().unwrap()){
-                                Ok(msg)=>{self.replace(ctx,self.loadout.tf.clone());self.message=Some((msg,false));self.details=false;}
-                                Err(e)=>self.message=Some((e,true))
-                            }
-                        }
-                    });
-                });
-                self.stock_controls(ui);
-                ui.separator();
-                ui.label("Use these TF2 console settings for weapon size and color. The editor leaves your config unchanged.");
-                ui.monospace(config::console());
-                if ui.button("Copy console settings").clicked(){ctx.copy_text(config::console().into());}
-                if !self.loadout.scan.warnings.is_empty(){
-                    ScrollArea::vertical().max_height(150.).show(ui,|ui|{
-                        for item in &self.loadout.scan.warnings {ui.colored_label(Color32::LIGHT_YELLOW,item);}
-                    });
-                }
-            });
-            self.details &= open;
-        }
+        self.setup_dialog(ctx);
         self.review_dialog(ctx);
         self.explosion_dialog(ctx);
         self.gallery_dialog(ctx);
@@ -649,47 +846,86 @@ impl Studio {
     pub(super) fn show(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_pending
-            && !self.loadout.pending_keys().is_empty()
+            && (!self.loadout.pending_keys().is_empty() || !self.drafts.is_empty())
         {
-            self.quit_pending = confirm("Close Reticle and discard the pending edits?");
+            self.quit_pending =
+                confirm("Close RawCrosshairs and discard edits that have not been installed?");
             if !self.quit_pending {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
         if !self.gallery && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open()) {
-            if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::F11)) {
-                self.set_full(ctx, !self.full);
-            }
-            if ctx.input(|i| i.key_pressed(Key::H)) && self.full {
-                self.panel = !self.panel;
-            }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 if self.review || self.details || self.extra {
-                    self.extra = false;
                     self.review = false;
                     self.details = false;
+                    self.extra = false;
                 } else if self.full {
                     self.set_full(ctx, false);
                 }
+            } else if !self.review && !self.details && !self.extra {
+                if ctx.input(|i| {
+                    i.key_pressed(Key::F11) || i.key_pressed(Key::F) && !i.modifiers.command
+                }) {
+                    self.set_full(ctx, !self.full);
+                }
+                if ctx.input(|i| i.key_pressed(Key::H)) && self.full {
+                    self.panel = !self.panel;
+                }
+                if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) {
+                    self.undo();
+                }
+                if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Enter)) {
+                    self.assign();
+                }
+                if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::O)) {
+                    self.open();
+                }
+                if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+                    self.browse();
+                }
+                if let Some(n) = ctx.input(|i| {
+                    [
+                        Key::Num1,
+                        Key::Num2,
+                        Key::Num3,
+                        Key::Num4,
+                        Key::Num5,
+                        Key::Num6,
+                        Key::Num7,
+                        Key::Num8,
+                        Key::Num9,
+                    ]
+                    .iter()
+                    .position(|&k| i.key_pressed(k) && i.modifiers.is_none())
+                }) {
+                    self.choose_weapon(self.last_weapon[n]);
+                }
             }
         }
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
-        {
-            self.load(&path);
-            self.panel = true;
+        if !self.gallery && !self.review && !self.extra && !self.details {
+            if let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+            {
+                self.load(&path);
+                self.panel = true;
+            }
         }
         self.complete_thumbs(ctx);
+        self.refresh(ctx);
         if self.full {
             self.full_view(ctx);
         } else {
             self.normal(ctx);
         }
         self.dialogs(ctx);
+        self.refresh(ctx);
+        self.save_draft();
     }
 }
 pub(super) fn confirm(prompt: &str) -> bool {
     rfd::MessageDialog::new()
-        .set_title("Reticle")
+        .set_title("RawCrosshairs")
         .set_description(prompt)
         .set_buttons(rfd::MessageButtons::YesNo)
         .show()

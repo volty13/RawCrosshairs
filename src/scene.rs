@@ -1,8 +1,9 @@
-//! Preview backgrounds. Keep only the selected scene resident on the GPU.
+//! Preview backgrounds. Keep only one full-resolution texture and small picker thumbnails.
 
-use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions};
+use crate::icons::{icon, Icon};
+use eframe::egui::{self, vec2, Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 // A single static table prevents separate codegen units from embedding
 // another complete copy of the bundled JPEG files.
@@ -92,6 +93,45 @@ struct CorrectionKey {
     lens: bool,
 }
 
+#[derive(Default)]
+struct Thumbnails {
+    handles: [Option<TextureHandle>; SHOTS.len()],
+    pending: Option<mpsc::Receiver<(usize, ColorImage)>>,
+}
+
+impl Thumbnails {
+    // Start on first hover or keyboard activation. A single worker decodes
+    // one JPEG at a time, never blocking the picker or retaining full scenes.
+    fn prepare(&mut self, ctx: &Context) {
+        if self.pending.is_none() {
+            let (send, receive) = mpsc::channel();
+            self.pending = Some(receive);
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("scene-thumbnails".into())
+                .spawn(move || {
+                    for (i, &(_, bytes)) in SHOTS.iter().enumerate() {
+                        let Ok(image) = image::load_from_memory(bytes) else {
+                            continue;
+                        };
+                        let rgb = image.thumbnail_exact(256, 144).into_rgb8();
+                        let small = ColorImage::from_rgb([256, 144], rgb.as_raw());
+                        if send.send((i, small)).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+        }
+        if let Some(pending) = &self.pending {
+            for (i, image) in pending.try_iter() {
+                self.handles[i] =
+                    Some(ctx.load_texture(SCENE_NAMES[i], image, TextureOptions::LINEAR));
+            }
+        }
+    }
+}
+
 pub struct Scene {
     current: Background,
     texture: Option<SceneTexture>,
@@ -100,6 +140,7 @@ pub struct Scene {
     correction: Option<(CorrectionKey, Option<TextureHandle>)>,
     custom: Option<PathBuf>,
     lens: bool,
+    thumbnails: Thumbnails,
 }
 
 impl Scene {
@@ -110,6 +151,7 @@ impl Scene {
             correction: None,
             custom: None,
             lens: true,
+            thumbnails: Thumbnails::default(),
         }
     }
 
@@ -123,38 +165,86 @@ impl Scene {
     pub fn selector(&mut self, ui: &mut egui::Ui) {
         let mut next = self.current;
         let mut browse = false;
-        ui.horizontal(|ui| {
-            let label = ui.label(egui::RichText::new("Scene").size(13.0));
-            let menu = egui::ComboBox::from_id_salt("reticle_scene")
-                .width(ui.available_width())
-                .height(310.0)
-                .truncate()
-                .selected_text(self.current.title())
-                .show_ui(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.spacing_mut().button_padding.y = 3.0;
-                    ui.spacing_mut().interact_size.y = 24.0;
-                    for (i, &(title, _)) in SHOTS.iter().enumerate() {
-                        ui.selectable_value(&mut next, Background::Shot(i), title);
-                    }
-                    ui.separator();
-                    if let Some(path) = &self.custom {
-                        ui.selectable_value(&mut next, Background::Custom, "Custom image")
-                            .on_hover_text(path.display().to_string());
-                    }
-                    browse = ui.selectable_label(false, "Open image…").clicked();
-                    ui.separator();
+        let id = ui.make_persistent_id("scene_picker");
+        let button = ui
+            .horizontal(|ui| {
+                let label = ui.label(egui::RichText::new("Scene").size(13.0));
+                self.trigger(ui, ui.memory(|m| m.is_popup_open(id)))
+                    .labelled_by(label.id)
+            })
+            .inner;
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
+        }
+        let open = ui.memory(|m| m.is_popup_open(id));
+        if button.hovered() || open {
+            self.thumbnails.prepare(ui.ctx());
+        }
+        let screen = ui.ctx().screen_rect();
+        let above = button.rect.top() - screen.top();
+        let below = screen.bottom() - button.rect.bottom();
+        let direction = if below >= above {
+            egui::AboveOrBelow::Below
+        } else {
+            egui::AboveOrBelow::Above
+        };
+        egui::popup::popup_above_or_below_widget(
+            ui,
+            id,
+            &button,
+            direction,
+            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_width((screen.width() - 42.).clamp(210., 380.));
+                ui.spacing_mut().item_spacing = vec2(8., 7.);
+                ui.spacing_mut().button_padding = vec2(9., 5.);
+                let top = ui.cursor().top();
+                let mut picked = None;
+                ui.horizontal_wrapped(|ui| {
                     for color in [Background::Dark, Background::Light] {
-                        ui.selectable_value(&mut next, color, color.title());
+                        if ui
+                            .selectable_label(color == self.current, color.title())
+                            .clicked()
+                        {
+                            picked = Some(color);
+                        }
                     }
+                    if let Some(path) = &self.custom {
+                        if ui
+                            .selectable_label(self.current == Background::Custom, "Custom image")
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            picked = Some(Background::Custom);
+                        }
+                    }
+                    browse = ui.button("Open image…").clicked();
                 });
-            let response = menu.response.labelled_by(label.id);
-            if self.current == Background::Custom {
-                if let Some(path) = &self.custom {
-                    response.on_hover_text(path.display().to_string());
+                ui.separator();
+                let height = (above.max(below) - 32. - (ui.cursor().top() - top)).clamp(96., 684.);
+                egui::ScrollArea::vertical()
+                    .id_salt("scene_images")
+                    .max_height(height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let width = ((ui.available_width() - 18.) * 0.5).floor();
+                        for row in (0..SHOTS.len()).step_by(2) {
+                            ui.horizontal(|ui| {
+                                for i in row..(row + 2).min(SHOTS.len()) {
+                                    if self.tile(ui, i, width) {
+                                        picked = Some(Background::Shot(i));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                if picked.is_some() || browse {
+                    next = picked.unwrap_or(self.current);
+                    ui.memory_mut(|m| m.close_popup());
+                    ui.ctx().request_repaint();
                 }
-            }
-        });
+            },
+        );
 
         if browse || (next == Background::Custom && self.current != Background::Custom) {
             let file = if browse {
@@ -190,6 +280,135 @@ impl Scene {
                 "The screenshot stays at TF2’s scoped FOV. Only the rim and guide lines change.",
             );
         }
+    }
+
+    fn trigger(&self, ui: &mut egui::Ui, open: bool) -> egui::Response {
+        let (r, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 28.), egui::Sense::click());
+        let title = self.current.title();
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), title)
+        });
+        let p = ui.painter();
+        let visuals = ui.style().interact(&response);
+        let stroke = if open || response.has_focus() {
+            egui::Stroke::new(1.5_f32, crate::accent(ui))
+        } else {
+            visuals.bg_stroke
+        };
+        p.rect(r, 6, visuals.weak_bg_fill, stroke, egui::StrokeKind::Inside);
+        let mut start = r.left_center() + vec2(7., 0.);
+        if r.width() > 152. {
+            let mini = Rect::from_center_size(start + vec2(16., 0.), vec2(32., 18.));
+            p.rect_filled(mini, 3, self.current.matte());
+            if let Some(tex) = &self.texture {
+                egui::Image::new(&tex.handle)
+                    .corner_radius(3)
+                    .paint_at(ui, fit(mini, tex.handle.size_vec2()));
+            }
+            start.x += 39.;
+        }
+        let c = r.right_center() - vec2(13., 0.);
+        icon(
+            p,
+            c,
+            15.,
+            if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
+            visuals.text_color(),
+        );
+        let truncated = caption(ui, title, start, c.x - start.x - 10., visuals.text_color());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !open && self.current == Background::Custom {
+            if let Some(path) = &self.custom {
+                return response.on_hover_text(path.display().to_string());
+            }
+        }
+        if !open && truncated {
+            response.on_hover_text(title)
+        } else {
+            response
+        }
+    }
+
+    fn tile(&self, ui: &mut egui::Ui, index: usize, width: f32) -> bool {
+        let selected = self.current == Background::Shot(index);
+        let title = SHOTS[index].0;
+        let size = vec2(width - 8., (width - 8.) * 9. / 16.);
+        let (r, response) = ui.allocate_exact_size(vec2(width, size.y + 29.), egui::Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                selected,
+                title,
+            )
+        });
+        if ui.is_rect_visible(r) {
+            let accent = crate::accent(ui);
+            let hover = response.hovered() || response.has_focus();
+            let p = ui.painter();
+            let (fill, text) = if selected {
+                (accent.gamma_multiply(0.10), accent)
+            } else if hover {
+                (
+                    ui.visuals().widgets.hovered.weak_bg_fill,
+                    ui.visuals().strong_text_color(),
+                )
+            } else {
+                (Color32::TRANSPARENT, ui.visuals().text_color())
+            };
+            p.rect_filled(r, 7, fill);
+            if selected || hover {
+                p.rect_stroke(
+                    r,
+                    7,
+                    (if selected { 1.5 } else { 1. }, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let photo = Rect::from_min_size(r.min + vec2(4., 4.), size);
+            let tex = self.thumbnails.handles[index].as_ref().or_else(|| {
+                self.texture
+                    .as_ref()
+                    .filter(|_| selected)
+                    .map(|t| &t.handle)
+            });
+            if let Some(tex) = tex {
+                egui::Image::new(tex).corner_radius(4).paint_at(ui, photo);
+            } else {
+                p.rect_filled(photo, 4, ui.visuals().faint_bg_color);
+            }
+            if selected {
+                let center = photo.right_top() + vec2(-14., 14.);
+                p.circle_filled(center, 9., accent);
+                icon(
+                    p,
+                    center,
+                    15.,
+                    Icon::Check,
+                    if ui.visuals().dark_mode {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    },
+                );
+            }
+            if caption(
+                ui,
+                title,
+                r.left_bottom() + vec2(7., -13.),
+                width - 14.,
+                text,
+            ) {
+                return response.on_hover_text(title).clicked();
+            }
+        }
+        response.clicked()
     }
 
     /// Return the image area, excluding letterboxing. Solid colors fill the viewport.
@@ -300,6 +519,22 @@ impl Scene {
         self.correction = Some((key, corrected));
         result
     }
+}
+
+fn caption(ui: &egui::Ui, text: &str, pos: egui::Pos2, width: f32, color: Color32) -> bool {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::proportional(13.),
+        color,
+    );
+    job.wrap.max_width = width.max(1.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let truncated = galley.elided;
+    ui.painter()
+        .galley(pos - vec2(0., galley.size().y * 0.5), galley, color);
+    truncated
 }
 
 fn sample(image: Option<&ColorImage>, bounds: Rect, pos: egui::Pos2, matte: [u8; 4]) -> [u8; 3] {

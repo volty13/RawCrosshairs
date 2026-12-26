@@ -2,6 +2,7 @@
 defaults/** -text
 templates/** -text
 scenes/** -text
+icons/** -text
 *.rs text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
