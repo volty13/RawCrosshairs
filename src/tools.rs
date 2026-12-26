@@ -21,109 +21,131 @@ fn target_checkbox(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -
 impl Studio {
     fn source_picker(&mut self, ui: &mut Ui) {
         self.complete_thumbs(ui.ctx());
-        let mut id = self.id;
-        let total = self.thumbs.len();
+        let mut open = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Crosshair").size(19.).strong());
+            ui.label(
+                RichText::new("Crosshair")
+                    .size(if ui.available_width() < 307. {
+                        16.
+                    } else {
+                        18.
+                    })
+                    .strong(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
                 if ui
                     .small_button("Reset")
-                    .on_hover_text("Return to the assigned crosshair for this weapon")
+                    .on_hover_text("Return to the assigned crosshair")
                     .clicked()
                 {
                     self.choose_weapon(self.loadout.current);
-                    id = self.id;
                 }
+                if let Some(edit) = self.loadout.stock_edit(self.loadout.active(), 32) {
+                    if ui
+                        .small_button("Stock")
+                        .on_hover_text("Preview this weapon's original TF2 crosshair at scale 32")
+                        .clicked()
+                    {
+                        self.choose_source(edit.id);
+                        self.base = edit.settings.base;
+                        self.scale = 32;
+                        self.native = false;
+                        self.collection = 4;
+                    }
+                }
+                open = ui
+                    .small_button(
+                        RichText::new(format!("Browse   {}", self.loadout.scan.library.len()))
+                            .color(ACCENT),
+                    )
+                    .on_hover_text("Search the crosshair library")
+                    .clicked();
             });
         });
+        let mut ids = self.loadout.ids(self.collection);
+        if !ids.contains(&self.id) {
+            ids = self.loadout.ids(0);
+        }
+        let total = ids.len();
+        let pos = ids.iter().position(|&id| id == self.id).unwrap_or(0);
+        let mut next = None;
         ui.horizontal(|ui| {
-            ComboBox::from_id_salt("sprite")
-                .truncate()
-                .width(ui.available_width() - 76.)
-                .height(320.)
-                .selected_text(&self.src().title)
-                .show_ui(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    for (j, src) in self.loadout.scan.library.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    Image::new((self.thumbs[j].id(), vec2(34., 34.)))
-                                        .sense(Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                id = j;
-                                ui.close_menu();
-                            }
-                            ui.selectable_value(&mut id, j, &src.title);
-                        });
-                    }
-                });
+            let title = &self.src().title;
+            open |= ui
+                .add_sized(
+                    [ui.available_width() - 76., 30.],
+                    Button::new(title).truncate(),
+                )
+                .on_hover_text(format!("Browse crosshairs\n{title}"))
+                .clicked();
             for (step, caption, info) in [
                 (total - 1, "‹", "Previous crosshair"),
                 (1, "›", "Next crosshair"),
             ] {
                 if ui
-                    .add_sized([30., 28.], Button::new(RichText::new(caption).size(18.)))
+                    .add_sized([30., 30.], Button::new(RichText::new(caption).size(18.)))
                     .on_hover_text(info)
                     .clicked()
                 {
-                    id = (id + step) % total;
+                    next = Some(ids[(pos + step) % total]);
                 }
             }
         });
-        let columns = if total == 7 { 7 } else { 6 };
-        let side = ((ui.available_width() - 5. * (columns - 1) as f32) / columns as f32).floor();
-        ScrollArea::vertical()
-            .id_salt("art")
-            .max_height(side * 2. + 6.)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(5.);
-                for start in (0..total).step_by(columns) {
-                    ui.horizontal(|ui| {
-                        for j in start..total.min(start + columns) {
-                            let (r, resp) =
-                                ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-                            let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                            p.rect_filled(
-                                r,
-                                5,
-                                if j == id {
-                                    GREEN
-                                } else if resp.hovered() {
-                                    WELL
-                                } else {
-                                    BG
-                                },
-                            );
-                            if j == id {
-                                p.rect_stroke(
-                                    r,
-                                    5,
-                                    Stroke::new(1.25_f32, ACCENT),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            p.image(
-                                self.thumbs[j].id(),
-                                r.shrink(1.),
-                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                Color32::WHITE,
-                            );
-                            if resp
-                                .on_hover_text(&self.loadout.scan.library[j].title)
-                                .clicked()
-                            {
-                                id = j;
-                            }
-                        }
-                    });
+        let first = pos.saturating_sub(3).min(total.saturating_sub(7));
+        let side = ((ui.available_width() - 30.) / 7.).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            for &j in ids.iter().skip(first).take(7) {
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                p.rect_filled(
+                    r,
+                    5,
+                    if j == self.id {
+                        GREEN
+                    } else if resp.hovered() {
+                        WELL
+                    } else {
+                        BG
+                    },
+                );
+                if j == self.id {
+                    p.rect_stroke(r, 5, Stroke::new(1.25_f32, ACCENT), StrokeKind::Inside);
                 }
-            });
-        if id != self.id {
-            self.choose_source(id);
+                let src = &self.loadout.scan.library[j];
+                if src.kind == defaults::Kind::Hidden {
+                    p.text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        "Off",
+                        FontId::proportional(13.),
+                        MUTED,
+                    );
+                } else {
+                    p.image(
+                        self.thumbs[j].id(),
+                        r.shrink(1.),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+                if resp.on_hover_text(&src.title).clicked() {
+                    next = Some(j);
+                }
+            }
+        });
+        if let Some(id) = next {
+            if id != self.id {
+                self.choose_source(id);
+            }
+        }
+        if open {
+            self.gallery = true;
+            self.search.clear();
+            if !self.loadout.ids(self.collection).contains(&self.id) {
+                self.collection = 0;
+            }
         }
         if self.src().opaque {
             ui.colored_label(
@@ -131,6 +153,54 @@ impl Studio {
                 "This image has an opaque background.",
             );
         }
+    }
+    fn special_source(&mut self, ui: &mut Ui) {
+        match self.src().kind {
+            defaults::Kind::Static => return,
+            defaults::Kind::Hidden => {
+                ui.label("Hide crosshair");
+                ui.label(label(
+                    "This blank sprite hides the crosshair for the selected weapons.",
+                ));
+            }
+            defaults::Kind::Reactive(_) => {
+                let frames = self.src().kind.frames();
+                ui.label("Movement-reactive crosshair");
+                ui.label(label(format!(
+                    "TF2 controls all {frames} frames in game. Preview one frame here."
+                )));
+                let mut frame = self.motion.frame + 1;
+                ui.spacing_mut().slider_width = ui.available_width() - 105.;
+                if ui
+                    .add(Slider::new(&mut frame, 1..=frames).text("Frame"))
+                    .changed()
+                {
+                    self.motion.frame = frame - 1;
+                    self.dirty = true;
+                }
+                self.refresh(ui.ctx());
+                if ui
+                    .button("Edit this frame as a still")
+                    .on_hover_text("Create a static copy for scaling and color overrides")
+                    .clicked()
+                {
+                    let mut still = self.src().clone();
+                    still.kind = defaults::Kind::Static;
+                    still.title = format!("{} frame {frame}", still.title);
+                    still.pixels = self.original.crop.clone();
+                    still.preferred =
+                        Filter::for_source(&[], &still.pixels, still.width, still.height);
+                    let id = self.loadout.scan.library.len();
+                    self.loadout.scan.library.push(still);
+                    self.complete_thumbs(ui.ctx());
+                    self.choose_source(id);
+                }
+                ui.label(label(
+                    "Apply or export keeps the original VTF and its movement effects.",
+                ));
+            }
+        }
+        self.refresh(ui.ctx());
     }
     fn appearance(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -142,23 +212,48 @@ impl Studio {
                 DragValue::new(&mut self.scale).range(8..=96),
             );
         });
-        self.refresh(ui.ctx());
-        ui.horizontal(|ui|{
-            ui.label("Filter");
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                let title=if self.auto {format!("Auto uses {}",FILTERS[self.filter+1])} else { "Manual".to_string() };
-                ui.label(label(title)).on_hover_text("Auto checks the artwork and size. Pixel keeps hard edges. Crisp smooths curves. Smooth softens transitions.");
+        ui.horizontal(|ui| {
+            let supported = self.src().width.max(self.src().height) <= 2048;
+            if target_checkbox(ui, &mut self.native, supported, "Disable baking")
+                .on_hover_text("Keep the original texture resolution and let TF2 scale it. Color overrides still apply.")
+                .on_disabled_hover_text("This requires an image no larger than 2048 px per side.")
+                .changed()
+            {
+                self.dirty = true;
+            }
+            self.refresh(ui.ctx());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.native {
+                    let src = self.src();
+                    ui.label(label(format!("{} × {} px source", src.width, src.height)));
+                } else {
+                    let title = if self.auto {
+                        format!("Auto uses {}", FILTERS[self.filter + 1])
+                    } else {
+                        "Manual filter".to_string()
+                    };
+                    ui.label(label(title)).on_hover_text("Auto checks the artwork and size. Pixel keeps hard edges. Crisp smooths curves. Smooth softens transitions.");
+                }
             });
         });
-        let mut choice = if self.auto { 0 } else { self.filter + 1 };
-        tabs(ui, &FILTERS, &mut choice);
-        if choice == 0 && !self.auto {
-            self.auto = true;
-            self.dirty = true;
-        }
-        if choice != 0 {
-            self.filter = choice - 1;
-            self.auto = false;
+        if self.native {
+            let mode = if self.src().point {
+                "Nearest"
+            } else {
+                "Linear"
+            };
+            ui.label(label(format!("TF2 sampling   ·   {mode}")));
+        } else {
+            let mut choice = if self.auto { 0 } else { self.filter + 1 };
+            tabs(ui, &FILTERS, &mut choice);
+            if choice == 0 && !self.auto {
+                self.auto = true;
+                self.dirty = true;
+            }
+            if choice != 0 {
+                self.filter = choice - 1;
+                self.auto = false;
+            }
         }
         ui.separator();
         ui.label("Color");
@@ -220,37 +315,45 @@ impl Studio {
                 });
             }
         }
-        ui.separator();
-        ui.collapsing("Fine tuning", |ui| {
-            if self.mode != 0 {
-                let mut fill = self.mode == 2;
-                if ui
-                    .checkbox(&mut fill, "Fill dark outlines too")
-                    .on_hover_text(
-                        "Solid fill replaces shading and may make the strokes look thicker.",
-                    )
-                    .changed()
-                {
-                    self.mode = if fill { 2 } else { 1 };
+        if !self.native || self.mode != 0 {
+            ui.separator();
+            ui.collapsing("Fine tuning", |ui| {
+                if self.mode != 0 {
+                    let mut fill = self.mode == 2;
+                    if ui
+                        .checkbox(&mut fill, "Fill dark outlines too")
+                        .on_hover_text(
+                            "Solid fill replaces shading and may make the strokes look thicker.",
+                        )
+                        .changed()
+                    {
+                        self.mode = if fill { 2 } else { 1 };
+                    }
                 }
-            }
-            ui.horizontal(|ui| {
-                ui.label("Canvas at scale 32")
-                    .on_hover_text("Transparent margins count toward the total size.");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(DragValue::new(&mut self.base).range(2..=768).suffix(" px"));
-                });
+                if !self.native {
+                    ui.horizontal(|ui| {
+                        ui.label("Canvas at scale 32")
+                            .on_hover_text("Transparent margins count toward the total size.");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(DragValue::new(&mut self.base).range(2..=768).suffix(" px"));
+                        });
+                    });
+                    let n = self.settings().region();
+                    ui.label(label(format!("Sprite region   {n} × {n} px")));
+                }
             });
-            let n = self.settings().region();
-            ui.label(label(format!("Sprite region   {n} × {n} px")));
-        });
+        }
         self.refresh(ui.ctx());
         if self.result.visible.0 == 0 {
             ui.colored_label(
                 Color32::LIGHT_RED,
-                "Empty crosshair. Try Auto or a larger size.",
+                if self.native {
+                    "Empty preview. Increase scale or enable baking."
+                } else {
+                    "Empty crosshair. Try Auto or a larger size."
+                },
             );
-        } else if (self.scale * self.base + 16) / 32 > 768 {
+        } else if !self.native && (self.scale * self.base + 16) / 32 > 768 {
             ui.colored_label(Color32::LIGHT_YELLOW, "Output is capped at 768 pixels.");
         }
     }
@@ -333,7 +436,8 @@ impl Studio {
         } else {
             format!("Apply to {n} weapons")
         };
-        let can_apply = n != 0 && self.result.visible.0 > 0;
+        let can_apply =
+            n != 0 && (self.result.visible.0 > 0 || self.src().kind == defaults::Kind::Hidden);
         let apply = Button::new(RichText::new(target).strong().color(BG))
             .fill(ACCENT)
             .corner_radius(6);
@@ -419,7 +523,11 @@ impl Studio {
                 }
                 self.source_picker(ui);
                 ui.separator();
-                self.appearance(ui);
+                if self.src().kind == defaults::Kind::Static {
+                    self.appearance(ui);
+                } else {
+                    self.special_source(ui);
+                }
             });
         self.assignments(ui);
     }
@@ -588,5 +696,79 @@ impl Studio {
         if panel.should_close() {
             self.extra = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::click;
+
+    #[test]
+    fn stock_preview_and_unassigned_queue_respect_existing_edits() {
+        let ctx = Context::default();
+        style(&ctx);
+        let mut editor = Studio::at(&ctx, None);
+        let stock = editor
+            .loadout
+            .scan
+            .library
+            .iter()
+            .position(|src| src.title == "crosshair7")
+            .unwrap();
+        editor.loadout.stock.ids.push(stock);
+        for w in &WEAPONS[..4] {
+            editor.loadout.stock.weapons.insert(w.script, stock);
+        }
+
+        click(&ctx, &mut editor, "Disable baking");
+        assert!(editor.native && editor.settings().native);
+        assert_eq!(
+            editor.settings().filter,
+            if editor.src().point {
+                Filter::Sharp
+            } else {
+                Filter::Smooth
+            }
+        );
+        click(&ctx, &mut editor, "Override");
+        assert!(editor.native);
+        assert_eq!(editor.mode, 1);
+        click(&ctx, &mut editor, "Stock");
+        assert_eq!(editor.id, stock);
+        assert_eq!(editor.scale, 32);
+        assert!(!editor.native);
+        assert_eq!(editor.mode, 0);
+        assert!(editor.loadout.pending.is_empty());
+
+        // Only the first script has no existing assignment, override or pending edit.
+        editor
+            .loadout
+            .scan
+            .assignments
+            .insert(WEAPONS[1].script.into(), editor.loadout.sample);
+        editor
+            .loadout
+            .scan
+            .scripts
+            .insert(WEAPONS[2].script.into(), String::new());
+        let preview = editor.edit();
+        editor.loadout.stage(WEAPONS[3].script, preview);
+        let before = editor.loadout.pending.clone();
+        editor.stock_scale = 42;
+        click(&ctx, &mut editor, "Locate TF2");
+        assert!(editor.details);
+        click(&ctx, &mut editor, "Queue for unassigned weapons");
+        assert!(editor.review && !editor.details);
+        assert_eq!(editor.loadout.pending.len(), 2);
+        assert_eq!(
+            editor.loadout.pending[editor.loadout.active()]
+                .settings
+                .scale,
+            42
+        );
+        assert_eq!(editor.loadout.pending[WEAPONS[3].script], preview);
+        editor.undo();
+        assert_eq!(editor.loadout.pending, before);
     }
 }

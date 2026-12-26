@@ -59,7 +59,7 @@ impl Studio {
                 // Each shared script gets one row. Prefer the selected class when
                 // clicking a multi-class entry to return to the editor.
                 let mut seen = BTreeSet::new();
-                let max_h = (ctx.screen_rect().height() - if pending { 320. } else { 162. })
+                let max_h = (ctx.screen_rect().height() - if pending { 378. } else { 162. })
                     .clamp(107., 410.);
                 ScrollArea::vertical()
                     .id_salt(("review_rows", pending))
@@ -75,7 +75,7 @@ impl Studio {
                             let edit = if pending {
                                 self.loadout.pending.get(k).copied()
                             } else {
-                                self.loadout.installed(k)
+                                self.loadout.installed(k).or_else(||self.loadout.stock_edit(k,32))
                             };
                             let effect = self.loadout.effects.get(k).copied();
                             let shared = WEAPONS
@@ -90,7 +90,7 @@ impl Studio {
                             } else {
                                 format!("Also affects {aliases}\n{k}")
                             };
-                            let missing = !self.loadout.scan.scripts.contains_key(k);
+                            let missing = self.loadout.script(k).is_none();
                             if seen.len() > 1 {
                                 ui.separator();
                             }
@@ -139,8 +139,7 @@ impl Studio {
                                                     format!("Solid #{r:02X}{g:02X}{b:02X}")
                                                 }
                                             };
-                                            let filter = ["Crisp", "Smooth", "Pixel"]
-                                                [e.settings.filter.tab()];
+                                            let filter = if e.settings.native {"TF2 scaling"} else {["Crisp", "Smooth", "Pixel"][e.settings.filter.tab()]};
                                             let detail = format!(
                                                 "Scale {}   ·   {filter}   ·   {color}",
                                                 e.settings.scale
@@ -211,7 +210,7 @@ impl Studio {
                 let extra = writes.difference(&queued).count();
                 let missing = writes
                     .iter()
-                    .filter(|k| !self.loadout.scan.scripts.contains_key(**k))
+                    .filter(|k| self.loadout.script(k).is_none())
                     .count();
                 let total = writes.len();
                 let note = if extra == 0 {
@@ -220,12 +219,21 @@ impl Studio {
                     format!("   ·   {extra} extra to preserve size")
                 };
                 ui.label(format!(
-                    "{} in tf/custom/!Reticle{note}",
-                    count(total, "script")
+                    "{} in tf/custom/{}{note}",
+                    count(total, "script"),install::PACK
                 ));
-                ui.label(label(
-                    "Close TF2 before installing. Other packs stay intact.",
-                ));
+                let templates = writes.iter().filter(|k| !self.loadout.scan.scripts.contains_key(**k)).count();
+                if templates > 0 && missing == 0 {
+                    ui.label(label(format!("{} from built-in templates. Close TF2 before installing.", count(templates, "script"))));
+                } else {
+                    ui.label(label("Close TF2 before installing. Other packs stay intact."));
+                }
+                let overlap:BTreeSet<_>=writes.iter().filter_map(|k| self.loadout.scan.other_packs.get(*k).map(String::as_str)).collect();
+                if !overlap.is_empty(){
+                    let names=overlap.into_iter().collect::<Vec<_>>().join(", ");
+                    ui.add(Label::new(label(format!("Overlapping weapon scripts in {names}"))).truncate())
+                        .on_hover_text(format!("TF2 may load an earlier pack first. Check for conflicts with {names} if changes don't appear."));
+                }
                 if self.loadout.tf.is_none() {
                     ui.colored_label(
                         Color32::LIGHT_RED,

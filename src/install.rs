@@ -8,6 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const PACK: &str = "crosshairs";
+pub const LEGACY: &str = "!Reticle";
 const MARKER: &str = ".reticle-owner";
 const MATERIALS: &str = "materials/vgui/replay/thumbnails";
 const DIRECTORIES: &[&str] = &[
@@ -77,7 +79,7 @@ fn inspect(root: &Path, rel: &str, paths: &mut Vec<String>) -> io::Result<()> {
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| fail("Unexpected filename in !Reticle"))?;
+            .map_err(|_| fail("Unexpected filename in the Reticle pack"))?;
         let key = if rel.is_empty() {
             name
         } else {
@@ -95,14 +97,14 @@ fn inspect(root: &Path, rel: &str, paths: &mut Vec<String>) -> io::Result<()> {
             paths.push(key);
         } else if !m.is_file() || key != MARKER {
             return Err(fail(format!(
-                "Unexpected item in !Reticle. Move it out first: {key}"
+                "Unexpected item in the Reticle pack. Move it out first: {key}"
             )));
         }
     }
     Ok(())
 }
 
-fn generation(root: &Path) -> io::Result<(u128, Vec<String>)> {
+fn owner(root: &Path) -> io::Result<u128> {
     directory(root, false)?;
     let marker = root.join(MARKER);
     let err = || {
@@ -115,11 +117,29 @@ fn generation(root: &Path) -> io::Result<(u128, Vec<String>)> {
         return Err(err());
     }
     let text = fs::read_to_string(marker)?;
-    let previous = text
-        .trim_end()
+    text.trim_end()
         .strip_prefix("Reticle v1\n")
         .and_then(|s| s.parse::<u128>().ok())
-        .ok_or_else(err)?;
+        .ok_or_else(err)
+}
+
+/// Check the ordinary directory and its marker without traversing the pack.
+pub fn owns(dir: &Path) -> bool {
+    owner(dir).is_ok()
+}
+
+/// Read-only UI probe. The installer rechecks the entire pack under its lock.
+pub fn can_restore(tf: &Path) -> bool {
+    let custom = tf.join("custom");
+    tf.is_absolute()
+        && !tf.components().any(|c| c == Component::ParentDir)
+        && directory(tf, false).is_ok()
+        && directory(&custom, false).is_ok()
+        && [PACK, LEGACY].iter().any(|name| owns(&custom.join(name)))
+}
+
+fn generation(root: &Path) -> io::Result<(u128, Vec<String>)> {
+    let previous = owner(root)?;
     let mut paths = Vec::new();
     inspect(root, "", &mut paths)?;
     Ok((previous, paths))
@@ -127,6 +147,7 @@ fn generation(root: &Path) -> io::Result<(u128, Vec<String>)> {
 
 struct Workspace {
     live: PathBuf,
+    legacy: PathBuf,
     history: PathBuf,
     id: u128,
     _lock: File,
@@ -144,9 +165,10 @@ impl Workspace {
         }
         let custom = tf.join("custom");
         directory(&custom, create)?;
-        let live = custom.join("!Reticle");
+        let live = custom.join(PACK);
+        let legacy = custom.join(LEGACY);
         let history = tf.join("Reticle-backups");
-        directory(&history, create)?;
+        directory(&history, create || can_restore(tf))?;
         let lock_path = history.join(".lock");
         if metadata(&lock_path)?.is_some_and(|m| !m.is_file()) {
             return Err(fail("Unexpected backup lock path."));
@@ -165,6 +187,7 @@ impl Workspace {
             .as_nanos();
         Ok(Self {
             live,
+            legacy,
             history,
             id,
             _lock: lock,
@@ -175,15 +198,25 @@ impl Workspace {
         self.history.join(format!("pack-{id}"))
     }
 
+    // Only the transition between folder names needs a distinct archive.
+    // All older v1 generation IDs continue to resolve to pack-{id}.
+    fn migration_archive(&self, id: u128) -> PathBuf {
+        self.history.join(format!("legacy-{id}"))
+    }
+
     /// Once the previous pack has been moved, roll back on every failed
     /// promotion. The backup location remains available if Windows locks it.
-    fn swap(&self, replacement: &Path, backup: Option<&Path>) -> io::Result<()> {
-        if let Some(old) = backup {
-            move_new(&self.live, old)?;
+    fn swap(
+        replacement: &Path,
+        destination: &Path,
+        backup: Option<(&Path, &Path)>,
+    ) -> io::Result<()> {
+        if let Some((current, old)) = backup {
+            move_new(current, old)?;
         }
-        if let Err(e) = move_new(replacement, &self.live) {
-            if let Some(old) = backup {
-                if let Err(rollback) = move_new(old, &self.live) {
+        if let Err(e) = move_new(replacement, destination) {
+            if let Some((current, old)) = backup {
+                if let Err(rollback) = move_new(old, current) {
                     return Err(fail(format!("Update failed ({e}). Rollback failed ({rollback}). Recover your previous pack from {}",old.display())));
                 }
             }
@@ -234,8 +267,14 @@ fn stage(tf: &Path, files: &[(String, Vec<u8>)]) -> io::Result<String> {
         }
     }
     let ws = Workspace::new(tf, true)?;
-    let (previous, inherited) = if metadata(&ws.live)?.is_some() {
-        (ws.id, generation(&ws.live)?.1)
+    let has_live = metadata(&ws.live)?.is_some();
+    let migrate = owns(&ws.legacy);
+    if migrate && has_live {
+        return Err(fail("Both custom/crosshairs and custom/!Reticle exist. Resolve the folder conflict before installing. Both were left unchanged."));
+    }
+    let current = if migrate { &ws.legacy } else { &ws.live };
+    let (previous, inherited) = if migrate || has_live {
+        (ws.id, generation(current)?.1)
     } else {
         (0, Vec::new())
     };
@@ -246,7 +285,7 @@ fn stage(tf: &Path, files: &[(String, Vec<u8>)]) -> io::Result<String> {
     }
     for name in inherited {
         if !requested.contains_key(&name.to_ascii_lowercase()) {
-            let src = ws.live.join(&name);
+            let src = current.join(&name);
             if !metadata(&src)?.is_some_and(|m| m.is_file()) {
                 return Err(fail(
                     "An installed file changed while preparing the update.",
@@ -263,9 +302,19 @@ fn stage(tf: &Path, files: &[(String, Vec<u8>)]) -> io::Result<String> {
         format!("Reticle v1\n{previous}\n").as_bytes(),
     )?;
     generation(&pending)?;
-    let backup = ws.archive(ws.id);
-    ws.swap(&pending, (previous != 0).then_some(backup.as_path()))?;
-    Ok("Installed in tf/custom/!Reticle. Restart TF2 to load your changes.".into())
+    let backup = if migrate {
+        ws.migration_archive(ws.id)
+    } else {
+        ws.archive(ws.id)
+    };
+    Workspace::swap(
+        &pending,
+        &ws.live,
+        (previous != 0).then_some((current, &backup)),
+    )?;
+    Ok(format!(
+        "Installed in tf/custom/{PACK}. Restart TF2 to load your changes."
+    ))
 }
 
 pub fn apply(tf: &Path, files: &[(String, Vec<u8>)]) -> Result<String, String> {
@@ -274,15 +323,26 @@ pub fn apply(tf: &Path, files: &[(String, Vec<u8>)]) -> Result<String, String> {
 
 fn undo(tf: &Path) -> io::Result<String> {
     let ws = Workspace::new(tf, false)?;
-    let (previous, _) = generation(&ws.live)?;
+    let current = if owns(&ws.live) { &ws.live } else { &ws.legacy };
+    let (previous, _) = generation(current)?;
     let retired = ws.history.join(format!("undone-{}", ws.id));
     if previous == 0 {
-        move_new(&ws.live, &retired)?;
+        move_new(current, &retired)?;
         return Ok("Reticle overrides removed. Restart TF2 to use your original packs.".into());
     }
-    let backup = ws.archive(previous);
+    let migration = ws.migration_archive(previous);
+    let (backup, destination) = if current == &ws.live && metadata(&migration)?.is_some() {
+        if metadata(&ws.legacy)?.is_some() {
+            return Err(fail(
+                "Cannot undo the migration while custom/!Reticle is occupied.",
+            ));
+        }
+        (migration, &ws.legacy)
+    } else {
+        (ws.archive(previous), current)
+    };
     generation(&backup)?;
-    ws.swap(&backup, Some(&retired))?;
+    Workspace::swap(&backup, destination, Some((current, &retired)))?;
     Ok("Previous Reticle pack restored. Restart TF2 to load it.".into())
 }
 
@@ -313,7 +373,7 @@ mod tests {
         let other = tf.join("custom/Other");
         fs::create_dir_all(other.join("scripts")).unwrap();
         fs::write(other.join(SCRIPT), b"original").unwrap();
-        let live = tf.join("custom/!Reticle");
+        let live = tf.join("custom").join(PACK);
         apply(
             &tf,
             &[
@@ -335,7 +395,7 @@ mod tests {
     #[test]
     fn preserve_generated_sound_cache_but_reject_unrelated_files() {
         let tf = fixture("cache");
-        let live = tf.join("custom/!Reticle");
+        let live = tf.join("custom").join(PACK);
         let cache = "sound/sound.cache";
         assert!(!relative_ok(cache));
         apply(&tf, &[(SCRIPT.into(), b"one".to_vec())]).unwrap();
@@ -371,7 +431,7 @@ mod tests {
     #[test]
     fn reject_unsafe_names_and_unmanaged_folder() {
         let tf = fixture("safe");
-        let live = tf.join("custom/!Reticle");
+        let live = tf.join("custom").join(PACK);
         fs::create_dir_all(&live).unwrap();
         fs::write(live.join("mine"), b"keep").unwrap();
         for bad in [
@@ -390,14 +450,113 @@ mod tests {
         fs::remove_dir_all(tf).unwrap();
     }
     #[test]
+    fn migration_keeps_history_and_restores_the_original_location() {
+        let tf = fixture("legacy-chain");
+        let live = tf.join("custom/crosshairs");
+        let legacy = tf.join("custom/!Reticle");
+        assert!(!can_restore(&tf));
+        apply(
+            &tf,
+            &[
+                (SCRIPT.into(), b"old".to_vec()),
+                (ASSET.into(), vec![1, 2, 3]),
+            ],
+        )
+        .unwrap();
+        apply(&tf, &[(SCRIPT.into(), b"prior".to_vec())]).unwrap();
+        fs::rename(&live, &legacy).unwrap(); // Simulate two pre-rename generations.
+        assert!(owns(&legacy) && can_restore(&tf));
+        apply(&tf, &[(SCRIPT.into(), b"new".to_vec())]).unwrap();
+        assert!(owns(&live) && can_restore(&tf));
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(live.join(ASSET)).unwrap(), [1, 2, 3]);
+        apply(&tf, &[(SCRIPT.into(), b"later".to_vec())]).unwrap();
+        restore(&tf).unwrap();
+        assert_eq!(fs::read(live.join(SCRIPT)).unwrap(), b"new");
+        restore(&tf).unwrap();
+        assert!(!live.exists());
+        assert_eq!(fs::read(legacy.join(SCRIPT)).unwrap(), b"prior");
+        restore(&tf).unwrap();
+        assert_eq!(fs::read(legacy.join(SCRIPT)).unwrap(), b"old");
+        restore(&tf).unwrap();
+        assert!(!can_restore(&tf));
+        fs::remove_dir_all(tf).unwrap();
+    }
+
+    #[test]
+    fn never_replace_an_unowned_pack_at_either_location() {
+        let tf = fixture("foreign");
+        let live = tf.join("custom/crosshairs");
+        let legacy = tf.join("custom/!Reticle");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("mine"), b"keep").unwrap();
+        assert!(!can_restore(&tf));
+        let files = [(SCRIPT.into(), b"original".to_vec())];
+        apply(&tf, &files).unwrap();
+        assert!(owns(&live));
+        restore(&tf).unwrap();
+        assert_eq!(fs::read(legacy.join("mine")).unwrap(), b"keep");
+        fs::rename(&legacy, &live).unwrap();
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join(MARKER), b"Reticle v1\n0\n").unwrap();
+        assert!(can_restore(&tf));
+        assert!(apply(&tf, &files).is_err());
+        assert!(owns(&legacy));
+        restore(&tf).unwrap(); // Undo before migration, leaving the collision intact.
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(live.join("mine")).unwrap(), b"keep");
+        assert!(!can_restore(&tf));
+        fs::remove_dir_all(tf).unwrap();
+    }
+
+    #[test]
+    fn occupied_legacy_name_blocks_migration_undo_and_two_owned_packs_block_install() {
+        let tf = fixture("collision");
+        let live = tf.join("custom/crosshairs");
+        let legacy = tf.join("custom/!Reticle");
+        let files = [(SCRIPT.into(), b"original".to_vec())];
+        apply(&tf, &files).unwrap();
+        fs::rename(&live, &legacy).unwrap();
+        apply(&tf, &files).unwrap();
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("unrelated"), b"keep").unwrap();
+        assert!(restore(&tf).is_err());
+        assert_eq!(fs::read(legacy.join("unrelated")).unwrap(), b"keep");
+        assert_eq!(fs::read(live.join(SCRIPT)).unwrap(), b"original");
+        fs::remove_file(legacy.join("unrelated")).unwrap();
+        fs::write(legacy.join(MARKER), b"Reticle v1\n0\n").unwrap();
+        assert!(apply(&tf, &files).is_err());
+        assert!(owns(&legacy) && owns(&live));
+        fs::remove_dir_all(tf).unwrap();
+    }
+
+    #[test]
+    fn failed_migration_restores_legacy_path() {
+        let tf = fixture("migration-rollback");
+        let ws = Workspace::new(&tf, true).unwrap();
+        fs::create_dir(&ws.legacy).unwrap();
+        fs::write(ws.legacy.join(MARKER), b"Reticle v1\n0\n").unwrap();
+        let archive = ws.migration_archive(ws.id);
+        assert!(
+            Workspace::swap(&tf.join("missing"), &ws.live, Some((&ws.legacy, &archive))).is_err()
+        );
+        assert!(!ws.live.exists() && !archive.exists() && owns(&ws.legacy));
+        drop(ws);
+        fs::remove_dir_all(tf).unwrap();
+    }
+
+    #[test]
     fn failed_promotion_rolls_back() {
         let tf = fixture("rollback");
         let ws = Workspace::new(&tf, true).unwrap();
         fs::create_dir(&ws.live).unwrap();
         fs::write(ws.live.join("test"), b"before").unwrap();
-        assert!(ws
-            .swap(&tf.join("missing"), Some(&ws.archive(ws.id)))
-            .is_err());
+        assert!(Workspace::swap(
+            &tf.join("missing"),
+            &ws.live,
+            Some((&ws.live, &ws.archive(ws.id)))
+        )
+        .is_err());
         assert_eq!(fs::read(ws.live.join("test")).unwrap(), b"before");
         drop(ws);
         fs::remove_dir_all(tf).unwrap();

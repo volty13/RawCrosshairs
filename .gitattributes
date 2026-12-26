@@ -1,0 +1,8 @@
+# Preserve Valve data and captured assets byte-for-byte on every platform.
+defaults/** -text
+templates/** -text
+scenes/** -text
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+Cargo.lock text eol=lf

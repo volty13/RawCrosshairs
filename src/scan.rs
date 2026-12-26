@@ -2,7 +2,7 @@
 //! against the same ordered set of mounts. This module never writes game files.
 use crate::{
     assets::{Settings, Source},
-    decode, kv, recipe,
+    decode, install, kv, recipe,
     vpk::Vpk,
 };
 use std::{
@@ -19,6 +19,8 @@ pub struct Scan {
     pub settings: BTreeMap<String, Settings>,
     pub library: Vec<Source>,
     pub packs: BTreeMap<String, String>,
+    pub managed: BTreeSet<String>,
+    pub other_packs: BTreeMap<String, String>,
     pub warnings: Vec<String>,
 }
 
@@ -237,7 +239,14 @@ impl Mounts<'_> {
     }
 }
 
-fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, String> {
+pub(crate) fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, String> {
+    if let Some(src) = crate::defaults::recognized(bytes) {
+        if crop
+            .is_none_or(|s| s.x == 0 && s.y == 0 && s.width == src.width && s.height == src.height)
+        {
+            return Ok(src);
+        }
+    }
     let (mut pixels, mut width, mut height) = decode::decode(bytes)?;
     let mut title = key
         .rsplit('/')
@@ -245,6 +254,11 @@ fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, S
         .unwrap_or(key)
         .trim_end_matches(".vtf")
         .to_owned();
+    let stock = if key == "materials/sprites/crosshairs.vtf" && width == 128 && height == 128 {
+        crop.and_then(crate::stock::identify)
+    } else {
+        None
+    };
     if let Some(s) = crop {
         let (x, y, w, h) = (s.x as i64, s.y as i64, s.width as i64, s.height as i64);
         if !(1..=2048).contains(&w)
@@ -280,10 +294,13 @@ fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, S
     let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
     let preferred = crate::raster::Filter::for_source(bytes, &pixels, width, height);
     Ok(Source {
+        origin: stock.map(|v| v.0),
+        point: bytes.get(20).is_some_and(|b| b & 1 != 0),
+        kind: Default::default(),
         pixels,
         width,
         height,
-        title,
+        title: stock.map_or(title, |v| v.1.to_owned()),
         opaque,
         preferred,
     })
@@ -292,11 +309,7 @@ fn image(bytes: &[u8], key: &str, crop: Option<&kv::Sprite>) -> Result<Source, S
 /// Return TF2-relative loose and VPK assignments, with shared sprite indices.
 pub fn scan(tf: &Path) -> Scan {
     let mut out = scan_materials(tf);
-    if out
-        .packs
-        .values()
-        .any(|name| name.eq_ignore_ascii_case("!Reticle"))
-    {
+    if !out.managed.is_empty() {
         recover_originals(tf, &mut out);
     }
     out
@@ -309,7 +322,7 @@ fn recover_originals(tf: &Path, out: &mut Scan) {
         if !out
             .packs
             .get(script)
-            .is_some_and(|p| p.eq_ignore_ascii_case("!Reticle"))
+            .is_some_and(|p| out.managed.contains(p))
         {
             continue;
         }
@@ -325,6 +338,33 @@ fn recover_originals(tf: &Path, out: &mut Scan) {
             let path = locate(tf, &format!("custom/{pack}/originals/{name}.reticle"))?;
             let data = limited(&path, recipe::LIMIT.min(budget)).ok()?;
             let (src, settings) = recipe::recover(&data, actual)?;
+            if settings.native {
+                let key = format!("custom/{pack}/materials/vgui/replay/thumbnails/{name}.vmt");
+                let path = locate(tf, &key)?;
+                let material = limited(&path, TEXT_LIMIT).ok()?;
+                if material
+                    != crate::native::material(
+                        name,
+                        settings.base,
+                        settings.size(),
+                        settings.region(),
+                        src.origin,
+                        false,
+                    )
+                    .as_bytes()
+                {
+                    return None;
+                }
+                let sprite = kv::crosshair(out.scripts.get(script)?)?;
+                let expected = (settings.size() - settings.region()) as i32 / 2;
+                if sprite.x != expected
+                    || sprite.y != expected
+                    || sprite.width != settings.region()
+                    || sprite.height != settings.region()
+                {
+                    return None;
+                }
+            }
             budget = budget.checked_sub(src.pixels.len())?;
             out.library[id] = src;
             Some(settings)
@@ -342,6 +382,9 @@ fn recover_originals(tf: &Path, out: &mut Scan) {
             .iter()
             .position(|u| {
                 u.title == src.title
+                    && u.kind == src.kind
+                    && u.point == src.point
+                    && u.origin == src.origin
                     && u.preferred == src.preferred
                     && u.width == src.width
                     && u.height == src.height
@@ -375,9 +418,21 @@ pub fn scan_materials(tf: &Path) -> Scan {
         return out;
     };
     let mut packs = dirs.flatten().take(4096).collect::<Vec<_>>();
+    for e in &packs {
+        let name = e.file_name().to_string_lossy().to_string();
+        if [install::PACK, install::LEGACY]
+            .iter()
+            .any(|k| name.eq_ignore_ascii_case(k))
+            && install::owns(&e.path())
+        {
+            out.managed.insert(name);
+        }
+    }
     packs.sort_by_cached_key(|e| {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        (name != "!reticle", name)
+        // Prefer Reticle's own edits when reopening them. A folder with
+        // the same name but no marker is a normal third-party source.
+        let name = e.file_name().to_string_lossy().to_string();
+        (!out.managed.contains(&name), name.to_ascii_lowercase())
     });
     let mut images = BTreeSet::new();
     let mut walk_budget = 16384;
@@ -403,7 +458,7 @@ pub fn scan_materials(tf: &Path) -> Scan {
                 }
             }
             for &dir in library_dirs(&name, !scripts.is_empty()) {
-                if name.eq_ignore_ascii_case("!Reticle") && dir == THUMBNAILS {
+                if out.managed.contains(&name) && dir == THUMBNAILS {
                     // Resolve active variants only, excluding old padded textures.
                     continue;
                 }
@@ -465,6 +520,11 @@ pub fn scan_materials(tf: &Path) -> Scan {
             let Some(file) = script_name(&key) else {
                 continue;
             };
+            if !out.managed.contains(&name) && out.other_packs.len() < 1024 {
+                out.other_packs
+                    .entry(file.to_string())
+                    .or_insert_with(|| name.clone());
+            }
             if out.scripts.contains_key(file) || out.scripts.len() >= 512 {
                 continue;
             }
@@ -514,10 +574,18 @@ pub fn scan_materials(tf: &Path) -> Scan {
             }
         };
         let id = (key.clone(), sprite.x, sprite.y, sprite.width, sprite.height);
+        // Native Reticle materials sample a transformed subrect. Verify the
+        // full unscaled texture against its recipe before editing.
+        let native = key.starts_with("materials/vgui/replay/thumbnails/rt_")
+            && key.ends_with("_n.vtf")
+            && out
+                .packs
+                .get(&file)
+                .is_some_and(|p| out.managed.contains(p));
         let index = requests.entry(id).or_insert_with(|| {
             match mounts
                 .get(&key)
-                .and_then(|b| image(&b, &key, Some(&sprite)))
+                .and_then(|b| image(&b, &key, (!native).then_some(&sprite)))
             {
                 Ok(img) if img.pixels.len() <= image_budget => {
                     image_budget -= img.pixels.len();
@@ -604,11 +672,12 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let pack = tf.join("custom/!Reticle");
+        let pack = tf.join("custom/crosshairs");
         let extra = tf.join("custom/_Other");
         for root in [&pack, &extra] {
             fs::create_dir_all(root.join("scripts")).unwrap();
         }
+        fs::write(pack.join(".reticle-owner"), b"Reticle v1\n0\n").unwrap();
         let folder = extra.join("materials/vgui/crosshairs");
         fs::create_dir_all(&folder).unwrap();
         let script="WeaponData { TextureData { crosshair { file vgui/crosshairs/icon x 3 y 4 width 8 height 8 } } }";
@@ -631,7 +700,8 @@ mod tests {
         fs::write(folder.join("spare.vtf"), &texture).unwrap();
         let result = scan(&tf);
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-        assert_eq!(result.packs["tf_weapon_scattergun.txt"], "!Reticle");
+        assert_eq!(result.packs["tf_weapon_scattergun.txt"], "crosshairs");
+        assert_eq!(result.other_packs["tf_weapon_scattergun.txt"], "_Other");
         assert_eq!(result.assignments.len(), 2);
         assert_eq!(result.library.len(), 2);
         assert_eq!(result.library[0].pixels[0], 17);

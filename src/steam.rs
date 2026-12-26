@@ -115,6 +115,13 @@ pub fn find_custom() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+pub fn test_custom() -> Option<PathBuf> {
+    std::env::var_os("RETICLE_TEST_TF")
+        .map(|dir| PathBuf::from(dir).join("custom"))
+        .or_else(find_custom)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

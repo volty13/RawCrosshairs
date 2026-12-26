@@ -1,4 +1,4 @@
-//! Static 2D VTF import. The output is the largest mip in straight RGBA8.
+//! 2D VTF import. The output is one full-resolution frame in straight RGBA8.
 //! Field layout and format numbers follow Valve's public vtf.h and imageformat.h.
 
 fn u16_at(b: &[u8], p: usize) -> u16 {
@@ -26,6 +26,15 @@ fn level_bytes(format: u32, w: usize, h: usize) -> Result<usize, String> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    read_frame(bytes, None)
+}
+
+/// Select a zero-based frame without expanding the rest of the animation.
+pub fn decode_frame(bytes: &[u8], frame: usize) -> Result<(Vec<u8>, u32, u32), String> {
+    read_frame(bytes, Some(frame))
+}
+
+fn read_frame(bytes: &[u8], requested: Option<usize>) -> Result<(Vec<u8>, u32, u32), String> {
     if bytes.len() < 64 || !bytes.starts_with(b"VTF\0") {
         return Err("Missing or incomplete VTF header.".into());
     }
@@ -46,8 +55,13 @@ pub fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if w == 0 || h == 0 || w > 2048 || h > 2048 {
         return Err("VTF dimensions must be between 1 and 2048 pixels per side.".into());
     }
-    if u16_at(bytes, 24) != 1 {
-        return Err("Animated VTFs are unsupported. Import a single frame as a PNG.".into());
+    let frames = usize::from(u16_at(bytes, 24));
+    let frame = requested.unwrap_or(0);
+    if frame >= frames {
+        return Err("VTF frame index out of range.".into());
+    }
+    if requested.is_none() && frames != 1 {
+        return Err("This import requires a static VTF. Import a single frame as a PNG.".into());
     }
     if (minor >= 2 && u16_at(bytes, 63) != 1) || u32_at(bytes, 20) & 0x4000 != 0 {
         return Err("Only flat 2D textures are supported.".into());
@@ -84,17 +98,25 @@ pub fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if image_start < header {
         return Err("VTF image overlaps its header.".into());
     }
-    // The full-resolution image follows all smaller levels, smallest first.
+    // VTF groups frames by mip level, smallest first. Each smaller level
+    // includes every frame, even when we're only decoding frame zero.
     let mut image = bytes
         .get(image_start..)
         .ok_or("Invalid VTF image offset.")?;
     for level in (1..levels).rev() {
-        let skip = level_bytes(format, (w >> level).max(1), (h >> level).max(1))?;
+        let skip = level_bytes(format, (w >> level).max(1), (h >> level).max(1))?
+            .checked_mul(frames)
+            .ok_or("VTF mipmap size overflow.")?;
         image = image.get(skip..).ok_or("Incomplete VTF mipmaps.")?;
     }
-    let data = image
-        .get(..level_bytes(format, w, h)?)
-        .ok_or("Incomplete VTF image.")?;
+    let stride = level_bytes(format, w, h)?;
+    let expected = stride
+        .checked_mul(frames)
+        .ok_or("VTF frame size overflow.")?;
+    if image.len() < expected {
+        return Err("Incomplete VTF image.".into());
+    }
+    let data = &image[frame * stride..(frame + 1) * stride];
     let mut rgba = vec![0; w * h * 4];
     if matches!(format, 13..=15 | 20) {
         decode_blocks(data, format, w, h, &mut rgba);
@@ -213,6 +235,44 @@ mod tests {
         );
         for end in 0..file.len() {
             assert!(decode(&file[..end]).is_err());
+        }
+    }
+
+    #[test]
+    fn animation_skips_every_frame_of_each_smaller_mip() {
+        let mut file = header(4, 1, 0);
+        file[24] = 2;
+        file[56] = 3;
+        file.extend([17; 8]); // Two frames at 1 × 1
+        file.extend([29; 16]); // Two frames at 2 × 1
+        file.extend([43; 16]);
+        file.extend([65; 16]);
+        assert!(decode(&file).is_err());
+        assert_eq!(decode_frame(&file, 0).unwrap().0, [43; 16]);
+        assert_eq!(decode_frame(&file, 1).unwrap().0, [65; 16]);
+        assert!(decode_frame(&file, 2).is_err());
+        assert!(decode_frame(&file, usize::MAX).is_err());
+        for end in 0..file.len() {
+            assert!(decode_frame(&file[..end], 0).is_err());
+        }
+    }
+
+    #[test]
+    fn dxt5_frames_use_the_image_resource_and_block_stride() {
+        let mut file = header(4, 4, 15);
+        file[8] = 4;
+        file[12] = 88;
+        file[24] = 2;
+        file[68] = 1;
+        file.extend([0x30, 0, 0, 0, 88, 0, 0, 0]);
+        for alpha in [42, 197] {
+            file.extend([alpha, 0, 0, 0, 0, 0, 0, 0, 0xe0, 7, 0, 0, 0, 0, 0, 0]);
+        }
+        for (frame, alpha) in [42, 197].into_iter().enumerate() {
+            assert_eq!(
+                decode_frame(&file, frame).unwrap().0,
+                [0, 255, 0, alpha].repeat(16)
+            );
         }
     }
 

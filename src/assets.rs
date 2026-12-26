@@ -11,6 +11,9 @@ use std::{
 
 #[derive(Clone)]
 pub struct Source {
+    pub origin: crate::native::Origin,
+    pub point: bool,
+    pub kind: crate::defaults::Kind,
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -20,9 +23,13 @@ pub struct Source {
 }
 
 impl Source {
+    #[cfg(test)]
     pub fn example() -> Self {
         let (pixels, width, height) = raster::example();
         Self {
+            origin: None,
+            point: false,
+            kind: Default::default(),
             pixels,
             width,
             height,
@@ -52,6 +59,11 @@ impl Source {
     }
 
     pub fn from_bytes(bytes: &[u8], title: String) -> Result<Self, String> {
+        if bytes.starts_with(b"VTF\0") {
+            if let Some(source) = crate::defaults::recognized(bytes) {
+                return Ok(source);
+            }
+        }
         let (pixels, width, height) = if bytes.starts_with(b"VTF\0") {
             decode::decode(bytes)?
         } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -77,6 +89,9 @@ impl Source {
         let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
         let preferred = Filter::for_source(bytes, &pixels, width, height);
         Ok(Self {
+            origin: None,
+            point: bytes.starts_with(b"VTF\0") && bytes.get(20).is_some_and(|b| b & 1 != 0),
+            kind: Default::default(),
             pixels,
             width,
             height,
@@ -89,6 +104,8 @@ impl Source {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
+    /// Leave source pixels at their original resolution for TF2 to sample.
+    pub native: bool,
     pub base: u32,
     pub scale: u32,
     pub tint: Tint,
@@ -102,11 +119,15 @@ impl Settings {
         ((self.base * self.scale + 16) / 32).clamp(1, 768)
     }
     pub fn size(&self) -> u32 {
-        self.region().next_power_of_two().max(16)
+        self.region()
+            .max(if self.native { self.base } else { 0 })
+            .next_power_of_two()
+            .max(16)
     }
 }
 
 pub struct Baked {
+    origin: crate::native::Origin,
     pub pixels: Vec<u8>,
     pub crop: Vec<u8>,
     pub visible: (u32, u32),
@@ -114,6 +135,73 @@ pub struct Baked {
 }
 
 impl Baked {
+    // Native materials use the TF2 shader to stretch the original sprite.
+    // The texture may contain transparent padding but no scaled artwork.
+    fn native_pixels(src: &Source, settings: Settings) -> Vec<u8> {
+        let side = settings.base;
+        let size = settings.size();
+        let mut pixels = vec![0; (4 * size * size) as usize];
+        let x = (size - side) / 2 + (side - src.width) / 2;
+        let y = (size - side) / 2 + (side - src.height) / 2;
+        for (row, data) in src.pixels.chunks_exact(4 * src.width as usize).enumerate() {
+            let i = 4 * ((row + y as usize) * size as usize + x as usize);
+            pixels[i..i + data.len()].copy_from_slice(data);
+        }
+        pixels
+    }
+
+    fn from_native(mut pixels: Vec<u8>, settings: Settings, origin: crate::native::Origin) -> Self {
+        let size = settings.size();
+        let side = settings.base;
+        let start = (size - side) / 2;
+        let n = settings.region();
+        raster::paint(&mut pixels, size, side, settings.tint, Filter::Sharp);
+        let mut original = Vec::with_capacity((4 * side * side) as usize);
+        for y in 0..side {
+            let i = (4 * ((start + y) * size + start)) as usize;
+            original.extend_from_slice(&pixels[i..i + 4 * side as usize]);
+        }
+        let crop =
+            crate::native::preview(&original, side, n, settings.filter == Filter::Sharp, origin);
+        let (mut l, mut r, mut t, mut b) = (n, 0, n, 0);
+        for (index, p) in crop.as_chunks::<4>().0.iter().enumerate() {
+            if p[3] != 0 {
+                let x = index as u32 % n;
+                let y = index as u32 / n;
+                l = l.min(x);
+                r = r.max(x + 1);
+                t = t.min(y);
+                b = b.max(y + 1);
+            }
+        }
+        Self {
+            origin,
+            settings,
+            pixels,
+            crop,
+            visible: (r.saturating_sub(l), b.saturating_sub(t)),
+        }
+    }
+
+    pub fn material(&self, name: &str, kind: crate::defaults::Kind) -> String {
+        if self.settings.native || self.origin.is_some() {
+            crate::native::material(
+                name,
+                if self.settings.native {
+                    self.settings.base
+                } else {
+                    self.settings.region()
+                },
+                self.settings.size(),
+                self.settings.region(),
+                self.origin,
+                !self.settings.native,
+            )
+        } else {
+            kind.material(name)
+        }
+    }
+
     /// Fast path for the editor. Reuse the exact shape and sample positions.
     pub fn recolored(&self, tint: Tint) -> Self {
         debug_assert_eq!(self.settings.tint, Tint::Original);
@@ -121,6 +209,9 @@ impl Baked {
             tint,
             ..self.settings
         };
+        if settings.native {
+            return Self::from_native(self.pixels.clone(), settings, self.origin);
+        }
         let n = settings.region();
         let size = settings.size();
         let mut pixels = self.pixels.clone();
@@ -135,15 +226,27 @@ impl Baked {
             settings,
             pixels,
             crop,
+            origin: self.origin,
             visible: self.visible,
         }
     }
 
     pub fn build(src: &Source, settings: Settings) -> Self {
+        if settings.native {
+            return Self::from_native(Self::native_pixels(src, settings), settings, src.origin);
+        }
         let n = settings.region();
         let size = settings.size();
+        let stock;
+        let artwork = if src.origin.is_some() && src.width == n && src.height == n && settings.auto
+        {
+            stock = crate::native::preview(&src.pixels, n, n, src.point, src.origin);
+            &stock
+        } else {
+            &src.pixels
+        };
         let pixels = raster::bake(
-            &src.pixels,
+            artwork,
             src.width,
             src.height,
             n,
@@ -168,6 +271,7 @@ impl Baked {
             }
         }
         Self {
+            origin: src.origin,
             pixels,
             crop,
             visible: (r.saturating_sub(l), b.saturating_sub(t)),
@@ -194,19 +298,31 @@ impl Baked {
             Tint::Solid([r, g, b]) => format!("fill_{r:02x}{g:02x}{b:02x}"),
             Tint::Ink([r, g, b]) => format!("tint_{r:02x}{g:02x}{b:02x}"),
         };
-        let filter = self.settings.filter.suffix();
+        let filter = if self.settings.native {
+            "n"
+        } else {
+            self.settings.filter.suffix()
+        };
         format!("rt_{clean}_{mode}_{}{filter}", self.settings.region())
     }
 
     /// Only write into a newly created directory. The script is a snippet,
     /// deliberately kept out of the game's scripts folder.
-    pub fn export(&self, parent: &Path, label: &str) -> Result<PathBuf, String> {
-        if self.visible.0 == 0 {
+    pub fn export(
+        &self,
+        parent: &Path,
+        label: &str,
+        kind: crate::defaults::Kind,
+    ) -> Result<PathBuf, String> {
+        if self.visible.0 == 0 && kind != crate::defaults::Kind::Hidden {
             return Err("No visible pixels. Increase the scale or choose Smooth.".into());
         }
         let n = self.settings.region();
         let size = self.settings.size();
-        let vtf = vtf::encode(size, &self.pixels, self.settings.filter != Filter::Smooth)?;
+        let vtf = match kind.raw() {
+            Some(raw) => raw,
+            None => vtf::encode(size, &self.pixels, self.settings.filter != Filter::Smooth)?,
+        };
         let base = self.name(label);
         let (name, dir) = (1..=999)
             .map(|i| {
@@ -231,7 +347,7 @@ impl Baked {
             store(mat.join(format!("{name}.vtf")), &vtf)?;
             store(
                 mat.join(format!("{name}.vmt")),
-                vtf::material(&name).as_bytes(),
+                self.material(&name, kind).as_bytes(),
             )?;
             store(
                 dir.join("crosshair-block.txt"),
@@ -246,7 +362,7 @@ impl Baked {
                 image::ExtendedColorType::Rgba8,
             )
             .map_err(std::io::Error::other)?;
-            store(dir.join("Read me.txt"),format!("Reticle   /   {name}\r\n\r\nThe PNG shows the selected {n} x {n} region of the {size} x {size} VTF.\r\n\r\nFor a weapon-script setup, close TF2 and back up your custom pack first.\r\nMerge the materials folder into that pack, keeping its subfolders. In an\r\nexisting complete weapon script, replace just the crosshair block inside\r\nTextureData with the contents of crosshair-block.txt. The snippet alone\r\nis not a weapon script. Reopen TF2.\r\n\r\nFor the baked size and color, use these console settings\r\n\r\ncl_crosshair_file \"\"\r\ncl_crosshair_scale 32\r\ncl_crosshair_red 255\r\ncl_crosshair_green 255\r\ncl_crosshair_blue 255\r\n\r\nThese apply globally. Some weapons share scripts or adjust their own scale.\r\n").as_bytes())?;
+            store(dir.join("Read me.txt"),format!("Reticle   /   {name}\r\n\r\nThe PNG previews the {n} x {n} sprite. The VTF is {size} x {size}. Keep the matching VMT for in-game sizing.\r\n\r\nFor a weapon-script setup, close TF2 and back up your custom pack first.\r\nMerge the materials folder into that pack, keeping its subfolders. In an\r\nexisting complete weapon script, replace just the crosshair block inside\r\nTextureData with the contents of crosshair-block.txt. The snippet alone\r\nis not a weapon script. Reopen TF2.\r\n\r\nFor the selected size and color, use these console settings\r\n\r\ncl_crosshair_file \"\"\r\ncl_crosshair_scale 32\r\ncl_crosshair_red 255\r\ncl_crosshair_green 255\r\ncl_crosshair_blue 255\r\n\r\nThese apply globally. Some weapons share scripts or adjust their own scale.\r\n").as_bytes())?;
             Ok(())
         };
         write().map_err(|err| format!("Incomplete export at {}. {err}", dir.display()))?;
@@ -274,6 +390,7 @@ mod tests {
         let src = Source::load(&input).unwrap();
         assert_eq!(src.pixels, source.pixels);
         let settings = Settings {
+            native: false,
             base: 64,
             auto: false,
             scale: 46,
@@ -281,8 +398,8 @@ mod tests {
             filter: Filter::Sharp,
         };
         let baked = Baked::build(&src, settings);
-        let folder = baked.export(&root, "crosshair7").unwrap();
-        let second = baked.export(&root, "crosshair7").unwrap();
+        let folder = baked.export(&root, "crosshair7", src.kind).unwrap();
+        let second = baked.export(&root, "crosshair7", src.kind).unwrap();
         assert_ne!(folder, second);
         let base = folder.file_name().unwrap().to_string_lossy();
         let mat = folder.join("materials/vgui/replay/thumbnails");

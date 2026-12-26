@@ -1,0 +1,16 @@
+/target/
+*.exe
+*.pdb
+*.log
+*.tmp
+*.zip
+*.bundle
+.env
+.env.*
+.vs/
+.idea/
+Thumbs.db
+.DS_Store
+/Reticle-backups/
+/tf/
+*.reticle

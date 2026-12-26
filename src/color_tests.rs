@@ -7,6 +7,7 @@ use crate::{
 
 fn check_colors(src: &Source, scale: u32, manual: Option<Filter>) {
     let mut s = Settings {
+        native: false,
         base: src.width.max(src.height),
         scale,
         tint: Tint::Original,
@@ -127,6 +128,7 @@ fn outlined_and_translucent_ink_preserve_shape_and_shading() {
             check_colors(&src, scale, Some(filter));
         }
         let s = Settings {
+            native: false,
             base: 64,
             scale: 32,
             filter,
@@ -142,7 +144,7 @@ fn outlined_and_translucent_ink_preserve_shape_and_shading() {
 #[test]
 #[ignore = "Read-only integration check for the six installed crosshairs"]
 fn detected_pack_color_invariance() {
-    let custom = crate::steam::find_custom().expect("TF2 installation");
+    let custom = crate::steam::test_custom().expect("TF2 installation");
     assert!(custom.ends_with("tf/custom"));
     let scan = crate::scan::scan(custom.parent().unwrap());
     for name in [

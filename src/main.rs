@@ -8,17 +8,22 @@ mod catalog;
 mod color_tests;
 mod config;
 mod decode;
+mod defaults;
 mod effects;
+mod gallery;
 mod install;
 mod interface;
 mod kv;
 mod loadout;
+mod native;
 mod raster;
 mod recipe;
 mod review;
 mod scan;
 mod scene;
 mod steam;
+mod stock;
+mod templates;
 mod tools;
 mod vpk;
 mod vtf;
@@ -161,6 +166,10 @@ struct Studio {
     loadout: Loadout,
     id: usize,
     thumbs: Vec<TextureHandle>,
+    gallery: bool,
+    collection: usize,
+    search: String,
+    motion: defaults::Motion,
     weapon_thumbs: std::collections::BTreeMap<&'static str, (Edit, TextureHandle)>,
     panel: bool,
     review: bool,
@@ -169,6 +178,8 @@ struct Studio {
     only_class: bool,
     slots: [bool; 4],
     auto: bool,
+    native: bool,
+    stock_scale: u32,
     extra: bool,
     effect_target: Option<&'static str>,
     effect_choice: Option<&'static str>,
@@ -219,6 +230,7 @@ impl Studio {
         let original = Baked::build(
             src,
             Settings {
+                native: false,
                 base: 64,
                 auto: true,
                 scale: 46,
@@ -232,6 +244,10 @@ impl Studio {
             id,
             loadout,
             thumbs,
+            gallery: false,
+            collection: 1,
+            search: String::new(),
+            motion: Default::default(),
             weapon_thumbs: Default::default(),
             panel: true,
             review: false,
@@ -240,6 +256,8 @@ impl Studio {
             only_class: false,
             slots: [false; 4],
             auto: true,
+            native: false,
+            stock_scale: 32,
             extra: false,
             effect_target: None,
             effect_choice: None,
@@ -265,21 +283,39 @@ impl Studio {
         studio
     }
     fn settings(&self) -> Settings {
+        if let Some(settings) = self.src().kind.fixed() {
+            return settings;
+        }
         let tint = match self.mode {
             0 => Tint::Original,
             1 => Tint::Ink(self.rgb),
             _ => Tint::Solid(self.rgb),
         };
         Settings {
-            base: self.base,
+            native: self.native,
+            base: if self.native {
+                self.src().width.max(self.src().height)
+            } else {
+                self.base
+            },
             auto: self.auto,
             scale: self.scale,
             tint,
-            filter: Filter::UI[self.filter],
+            filter: if self.native {
+                if self.src().point {
+                    Filter::Sharp
+                } else {
+                    Filter::Smooth
+                }
+            } else {
+                Filter::UI[self.filter]
+            },
         }
     }
     fn refresh(&mut self, ctx: &Context) {
         if self.auto
+            && !self.native
+            && self.src().kind == defaults::Kind::Static
             && (self.dirty
                 || self.result.settings.scale != self.scale
                 || self.result.settings.base != self.base)
@@ -297,12 +333,15 @@ impl Studio {
         let next = self.settings();
         if self.dirty || self.result.settings != next {
             if self.dirty
+                || self.result.settings.native != next.native
                 || self.result.settings.scale != next.scale
                 || self.result.settings.base != next.base
                 || self.result.settings.filter != next.filter
             {
+                let source = &self.loadout.scan.library[self.id];
+                let frame = self.motion.image(source);
                 let before = Baked::build(
-                    self.src(),
+                    frame.as_ref().unwrap_or(source),
                     Settings {
                         tint: Tint::Original,
                         ..next
@@ -344,10 +383,12 @@ impl Studio {
             .set_title("Choose where to create a new crosshair folder")
             .pick_folder()
         {
-            self.message = Some(match self.result.export(&dir, &self.src().title) {
-                Ok(path) => (format!("Exported to {}", path.display()), false),
-                Err(e) => (e, true),
-            });
+            self.message = Some(
+                match self.result.export(&dir, &self.src().title, self.src().kind) {
+                    Ok(path) => (format!("Exported to {}", path.display()), false),
+                    Err(e) => (e, true),
+                },
+            );
         }
     }
     fn set_full(&mut self, ctx: &Context, on: bool) {
@@ -400,7 +441,7 @@ impl eframe::App for Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn press(key: Key) -> Event {
+    pub(super) fn press(key: Key) -> Event {
         Event::Key {
             key,
             physical_key: None,
@@ -409,7 +450,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         }
     }
-    fn render(ctx: &Context, studio: &mut Studio, events: Vec<Event>) -> FullOutput {
+    pub(super) fn render(ctx: &Context, studio: &mut Studio, events: Vec<Event>) -> FullOutput {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 688.))),
             events,
@@ -417,7 +458,7 @@ mod tests {
         };
         ctx.run(input, |ctx| studio.show(ctx))
     }
-    fn click(ctx: &Context, studio: &mut Studio, caption: &str) {
+    pub(super) fn click(ctx: &Context, studio: &mut Studio, caption: &str) {
         for _ in 0..3 {
             render(ctx, studio, vec![]);
         }

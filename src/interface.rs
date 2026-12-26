@@ -61,6 +61,12 @@ impl Studio {
     }
     pub(super) fn choose_source(&mut self, id: usize) {
         self.id = id;
+        if self.src().width.max(self.src().height) > 2048
+            || self.src().kind != defaults::Kind::Static
+        {
+            self.native = false;
+        }
+        self.motion.frame = 0;
         self.base = self.src().width.max(self.src().height).clamp(8, 256);
         self.mode = 0;
         self.filter = self.src().preferred.tab();
@@ -69,16 +75,19 @@ impl Studio {
     }
     pub(super) fn choose_weapon(&mut self, i: usize) {
         self.loadout.current = i;
+        self.motion.frame = 0;
         let e = self.loadout.get(self.loadout.active()).unwrap_or(Edit {
             id: self.loadout.sample,
             settings: Settings {
+                native: false,
                 base: 64,
                 auto: true,
                 scale: 46,
-                tint: Tint::Ink([0, 255, 0]),
+                tint: Tint::Original,
                 filter: Filter::Crisp,
             },
         });
+        self.native = e.settings.native;
         self.auto = e.settings.auto;
         self.id = e.id;
         self.base = e.settings.base;
@@ -102,6 +111,9 @@ impl Studio {
         self.history.clear();
         self.slots = [false; 4];
         self.extra = false;
+        self.gallery = false;
+        self.collection = 1;
+        self.search.clear();
         self.thumbs.clear();
         self.weapon_thumbs.clear();
         self.complete_thumbs(ctx);
@@ -183,8 +195,14 @@ impl Studio {
                     }
                     if ui.available_width() > 710. {
                         ui.label(label(format!(
-                            "{} loaded weapons",
-                            self.loadout.scan.assignments.len()
+                            "{} custom   /   {} stock",
+                            self.loadout.scan.assignments.len(),
+                            self.loadout
+                                .stock
+                                .weapons
+                                .keys()
+                                .filter(|&&key| !self.loadout.scan.assignments.contains_key(key))
+                                .count()
                         )));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -363,7 +381,7 @@ impl Studio {
                                         self.weapon_thumbnail(ui.ctx(), w.script, e),
                                         Rect::from_center_size(
                                             r.left_center() + vec2(20., 0.),
-                                            Vec2::splat(35.),
+                                            Vec2::splat(29.),
                                         ),
                                         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                                         Color32::WHITE,
@@ -497,6 +515,8 @@ impl Studio {
         let overlay = ctx.screen_rect().right() - 359.;
         let scroll = ctx.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.
+            && !self.gallery
+            && self.src().kind == defaults::Kind::Static
             && !self.review
             && !self.details
             && !self.extra
@@ -533,6 +553,53 @@ impl Studio {
             ctx.set_cursor_icon(CursorIcon::None);
         }
     }
+    fn stock_controls(&mut self, ui: &mut Ui) {
+        if self.loadout.stock.ids.is_empty() {
+            return;
+        }
+        // The stock map is keyed by script, so shared weapons are counted once.
+        let keys: Vec<_> = self
+            .loadout
+            .stock
+            .weapons
+            .keys()
+            .copied()
+            .filter(|&key| {
+                !self.loadout.scan.assignments.contains_key(key)
+                    && !self.loadout.scan.scripts.contains_key(key)
+                    && !self.loadout.pending.contains_key(key)
+            })
+            .collect();
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Stock scale");
+            ui.add_sized([48., 28.], DragValue::new(&mut self.stock_scale).range(8..=96));
+            ui.label(label(format!("{} eligible", keys.len())));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hint = "Use each weapon's own TF2 crosshair. Skip weapons with an installed script, assignment or pending crosshair change.";
+                if ui.add_enabled(!keys.is_empty(), Button::new("Queue for unassigned weapons"))
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+                {
+                    let before = self.loadout.pending.len();
+                    self.remember();
+                    for key in keys {
+                        if let Some(edit) = self.loadout.stock_edit(key, self.stock_scale) {
+                            self.loadout.stage(key, edit);
+                        }
+                    }
+                    self.finish_action();
+                    if self.loadout.pending.len() > before {
+                        self.choose_weapon(self.loadout.current);
+                        self.details = false;
+                        self.review = true;
+                    }
+                }
+            });
+        });
+    }
+
     fn dialogs(&mut self, ctx: &Context) {
         if self.details {
             let mut open = true;
@@ -553,7 +620,7 @@ impl Studio {
                             }
                         }
                         if ui.button("Rescan").clicked(){self.replace(ctx,self.loadout.tf.clone());}
-                        let undo=self.loadout.tf.as_ref().is_some_and(|p|p.join("custom/!Reticle/.reticle-owner").is_file());
+                        let undo=self.loadout.tf.as_deref().is_some_and(install::can_restore);
                         if ui.add_enabled(undo,Button::new("Undo last install")).clicked() && confirm("Restore the previous Reticle pack? Close TF2 first. Your other packs will stay in place.") {
                             match install::restore(self.loadout.tf.as_deref().unwrap()){
                                 Ok(msg)=>{self.replace(ctx,self.loadout.tf.clone());self.message=Some((msg,false));self.details=false;}
@@ -562,8 +629,9 @@ impl Studio {
                         }
                     });
                 });
+                self.stock_controls(ui);
                 ui.separator();
-                ui.label("Use these TF2 console settings for the baked size and color. The editor leaves your config unchanged.");
+                ui.label("Use these TF2 console settings for weapon size and color. The editor leaves your config unchanged.");
                 ui.monospace(config::console());
                 if ui.button("Copy console settings").clicked(){ctx.copy_text(config::console().into());}
                 if !self.loadout.scan.warnings.is_empty(){
@@ -576,6 +644,7 @@ impl Studio {
         }
         self.review_dialog(ctx);
         self.explosion_dialog(ctx);
+        self.gallery_dialog(ctx);
     }
     pub(super) fn show(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested())
@@ -587,7 +656,7 @@ impl Studio {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
-        if !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open()) {
+        if !self.gallery && !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open()) {
             if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::F11)) {
                 self.set_full(ctx, !self.full);
             }
