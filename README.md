@@ -1,6 +1,12 @@
-# RawCrosshairs 0.5.0
+# RawCrosshairs 1.0.0
 
-RawCrosshairs (formerly Reticle) is a standalone Windows x64 editor for Team Fortress 2 weapon crosshairs, written in Rust. Run **RawCrosshairs-0.5.0.exe** directly. It scans your Steam libraries and reads existing crosshair packs from `tf/custom`. You can preview, queue and export designs offline. **Install / Update** writes the queued changes to TF2.
+Choose a TF2 class, pick a weapon and preview its crosshair at game size. RawCrosshairs is a standalone Windows x64 editor written in Rust.
+
+**[Download RawCrosshairs 1.0.0 for Windows](https://github.com/volty13/RawCrosshairs/releases/download/v1.0.0/RawCrosshairs-1.0.0.exe)** · [Release notes and checksum](https://github.com/volty13/RawCrosshairs/releases/tag/v1.0.0) · [Credits](CREDITS.md)
+
+Run the executable directly. It scans your Steam libraries and reads existing crosshair packs from `tf/custom`. You can preview, queue and export designs offline. **Install / Update** writes the queued changes to TF2.
+
+![Scout’s Scattergun with the crosshair preview dropdown open](docs/crosshair-picker.png)
 
 ## Try a green Crosshair 7 on Scout
 
@@ -22,12 +28,14 @@ To make a standalone VTF instead, click **Export** at any point and choose a des
 
 ## Browse the library
 
-Click the current design or **Browse**. Search ignores case, spacing and punctuation. Exact matches come first, so typing `crosshair 7` finds `crosshair7` before `smallcrosshair7`. Press **Enter** to preview the first match, or click a thumbnail. The search stays active when you change collections.
+Click the current design or **Browse** to open a dropdown with each crosshair’s name under its preview. Scroll to browse, hover for details, or click the thumbnail or name to try it on the selected weapon. **Esc** or a click outside closes the dropdown without changing your preview. The same picker works in fullscreen.
+
+Type to filter the previews. Search ignores case, spacing and punctuation. Exact matches come first, so typing `crosshair 7` finds `crosshair7` before `smallcrosshair7`. Use **↑** and **↓** to move between rows. With an empty search, **←** and **→** move between thumbnails. Press **Enter** to preview the highlighted design. The collection menu beside search starts on **All** and keeps your query when you switch collections.
 
 | Collection | Contents |
 | --- | --- |
 | **All** | All available designs. An installed asset and matching built-in asset can share one thumbnail. |
-| **Favorites** | Click a star in the grid or beside the current design to add or remove a favorite. |
+| **Favorites** | Click a star to add or remove a favorite. Stars appear beside the current design and when you hover over a thumbnail. |
 | **Recent** | Up to 12 recently selected designs, newest first. |
 | **Defaults** | 193 editable images, three movement-reactive crosshairs and **None**, available offline. |
 | **TF2 stock** | Six weapon designs read from `materials/sprites/crosshairs.vtf` in the game's `tf2_textures_dir.vpk`. |
@@ -183,6 +191,8 @@ The earlier pistol comparison used `smallcrosshair7`. The table above measures t
 
 ## Version history
 
+Version 1.0.0 is the first public release. Earlier versions were called Reticle. Existing managed packs and backups remain compatible.
+
 The local Git history starts with the saved 0.2.0 source archive. Versions through 0.3.1 were reconstructed byte-for-byte from their release ZIPs. Each source release has one commit and a matching `vX.Y.Z` tag. The historical commit timestamps reflect import time. For a new release, update the package version and lockfile, run the checks below, then commit the release once and tag that commit. Keep executables and build output outside the source tree.
 
 See [asset credits and sources](CREDITS.md) for the bundled resources, local game data and upstream references.
@@ -203,4 +213,4 @@ The optional integration tests read a complete 62-script crosshair pack from the
 cargo test --release --locked -- --ignored --nocapture
 ```
 
-To start directly in the scoped preview, run `RawCrosshairs-0.5.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.
+To start directly in the scoped preview, run `RawCrosshairs-1.0.0.exe --fullscreen --scene=scope --weapon=sniperrifle`. Add `--clean` to hide the editor panel on launch. Scene keys are sunshine, snakewater, scout_near, scout_mid, scout_far, soldier_near, soldier_mid, soldier_far, scope and jump.

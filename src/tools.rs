@@ -42,6 +42,10 @@ impl Studio {
         let id = self.id;
         let size = if short { 48. } else { 59. };
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size), Sense::hover());
+        if self.gallery && !ui.clip_rect().contains(r.center()) {
+            ui.scroll_to_rect(r, Some(Align::Min));
+        }
+        self.browse_anchor = r;
         let well = Rect::from_min_size(r.min, Vec2::splat(size));
         let p = ui.painter();
         p.rect_filled(well, 9, WELL);
@@ -107,13 +111,17 @@ impl Studio {
         p.rect_filled(browse, 6, if hit.hovered() { soft(ui) } else { tinted(ui) });
         icon(
             p,
-            browse.left_center() + vec2(14., 0.),
+            browse.right_center() - vec2(13., 0.),
             14.,
-            Icon::Grid,
+            if self.gallery {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
             accent(ui),
         );
         p.text(
-            browse.center() + vec2(9., -0.5),
+            browse.center() - vec2(8., 0.5),
             Align2::CENTER_CENTER,
             "Browse",
             bold(13.),

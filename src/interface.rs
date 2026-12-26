@@ -119,6 +119,7 @@ impl Studio {
         self.search.clear();
         // Always start in the full library so search can find another collection.
         self.collection = 0;
+        self.panel = true;
         self.gallery = true;
     }
     fn assigned(&self, key: &str) -> Edit {
